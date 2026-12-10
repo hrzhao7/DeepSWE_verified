@@ -1,0 +1,4 @@
+[
+  "packages/happy-dom/test/window/AsyncTeardown.test.ts",
+  "test.sh"
+]

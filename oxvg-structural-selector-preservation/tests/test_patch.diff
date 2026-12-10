@@ -1,0 +1,478 @@
+diff --git b/crates/oxvg_optimiser/tests/test_structural_selectors.rs b/crates/oxvg_optimiser/tests/test_structural_selectors.rs
+new file mode 100644
+index 0000000..8aae258
+--- /dev/null
++++ b/crates/oxvg_optimiser/tests/test_structural_selectors.rs
+@@ -0,0 +1,450 @@
++use oxvg_ast::{
++    parse::roxmltree::{parse_with_options, ParsingOptions},
++    serialize::{Node as _, Options, Space},
++    visitor::Info,
++};
++use roxmltree::Document;
++
++fn optimize_svg(config_json: &str, svg: &str) -> String {
++    let jobs: oxvg_optimiser::Jobs = serde_json::from_str(config_json).unwrap();
++    parse_with_options(
++        svg,
++        ParsingOptions {
++            allow_dtd: true,
++            ..ParsingOptions::default()
++        },
++        |dom, allocator| -> anyhow::Result<String> {
++            jobs.run(dom, &Info::new(allocator))
++                .map_err(|e| anyhow::Error::msg(format!("{e}")))?;
++            Ok(dom.serialize_with_options(Options {
++                trim_whitespace: Space::Default,
++                minify: true,
++                ..Options::pretty()
++            })?)
++        },
++    )
++    .map_err(|e| anyhow::Error::msg(format!("{e}")))
++    .and_then(|result| result)
++    .unwrap()
++}
++
++fn parse_output(output: &str) -> Document<'_> {
++    Document::parse(output).unwrap()
++}
++
++fn count_elements(output: &str, name: &str) -> usize {
++    parse_output(output)
++        .descendants()
++        .filter(|node| node.is_element() && node.tag_name().name() == name)
++        .count()
++}
++
++fn has_element_with_attr(output: &str, name: &str, attr: &str, value: &str) -> bool {
++    parse_output(output).descendants().any(|node| {
++        node.is_element()
++            && node.tag_name().name() == name
++            && node.attribute(attr).is_some_and(|inner| inner == value)
++    })
++}
++
++fn count_elements_with_attr(output: &str, name: &str, attr: &str, value: &str) -> usize {
++    parse_output(output)
++        .descendants()
++        .filter(|node| {
++            node.is_element()
++                && node.tag_name().name() == name
++                && node.attribute(attr).is_some_and(|inner| inner == value)
++        })
++        .count()
++}
++
++#[test]
++fn collapse_groups_preserves_descendant_selector_anchor() {
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        svg > g.keep rect { fill: red; }
++    </style>
++    <g class="keep">
++        <rect width="10" height="10"/>
++    </g>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "collapseGroups": true }"#, input);
++
++    assert!(
++        has_element_with_attr(&output, "g", "class", "keep") && count_elements(&output, "g") == 1,
++        "group must remain when a descendant selector depends on it"
++    );
++}
++
++#[test]
++fn collapse_groups_preserves_child_selector_anchor() {
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        svg > g.keep > rect { fill: red; }
++    </style>
++    <g class="keep">
++        <rect width="10" height="10"/>
++    </g>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "collapseGroups": true }"#, input);
++
++    assert!(
++        has_element_with_attr(&output, "g", "class", "keep") && count_elements(&output, "g") == 1,
++        "group must remain when a child selector depends on it"
++    );
++}
++
++#[test]
++fn collapse_groups_preserves_adjacent_sibling_selector_anchor() {
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        g.keep + rect { fill: red; }
++    </style>
++    <g class="keep">
++        <path d="M0 0h1"/>
++    </g>
++    <rect width="10" height="10"/>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "collapseGroups": true }"#, input);
++
++    assert!(
++        has_element_with_attr(&output, "g", "class", "keep") && count_elements(&output, "g") == 1,
++        "group must remain when an adjacent sibling selector depends on it"
++    );
++}
++
++#[test]
++fn collapse_groups_still_flattens_with_non_structural_styles() {
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        rect.keep { fill: red; }
++    </style>
++    <g class="keep">
++        <rect width="10" height="10"/>
++    </g>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "collapseGroups": true }"#, input);
++
++    assert!(
++        count_elements(&output, "g") == 0 && count_elements(&output, "rect") == 1,
++        "group should still collapse when styles are non-structural"
++    );
++}
++
++#[test]
++fn collapse_groups_only_preserves_implicated_groups() {
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        g.keep > rect { fill: red; }
++        rect.free { stroke: blue; }
++    </style>
++    <g id="protected">
++        <g class="keep">
++            <rect width="10" height="10"/>
++        </g>
++    </g>
++    <g id="free-parent">
++        <g class="free">
++            <rect class="free" width="10" height="10"/>
++        </g>
++    </g>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "collapseGroups": true }"#, input);
++
++    assert!(
++        count_elements_with_attr(&output, "g", "class", "keep") == 1
++            && count_elements_with_attr(&output, "g", "class", "free") == 0
++            && count_elements_with_attr(&output, "rect", "class", "free") == 1,
++        "collapseGroups should preserve only the group implicated by a structural selector"
++    );
++}
++
++#[test]
++fn remove_empty_containers_preserves_empty_group_that_anchors_adjacent_sibling_selector() {
++    // The empty group is the anchor itself; the matched rect is a sibling outside the group's subtree.
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        g.marker + rect { fill: red; }
++    </style>
++    <g class="marker"/>
++    <rect width="10" height="10"/>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "removeEmptyContainers": true }"#, input);
++
++    assert!(
++        has_element_with_attr(&output, "g", "class", "marker") && count_elements(&output, "g") == 1,
++        "empty group must remain when it anchors an adjacent sibling selector whose matched element is outside the group subtree"
++    );
++}
++
++#[test]
++fn remove_empty_containers_preserves_empty_group_that_is_itself_selector_target() {
++    // The empty group is itself the selector target in `svg > g.marker`, so removing it breaks the match.
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        svg > g.marker { opacity: 1; }
++    </style>
++    <g class="marker"/>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "removeEmptyContainers": true }"#, input);
++
++    assert!(
++        has_element_with_attr(&output, "g", "class", "marker") && count_elements(&output, "g") == 1,
++        "empty group must remain when it is itself the target of a parent-child selector"
++    );
++}
++
++#[test]
++fn remove_empty_containers_still_removes_unrelated_empty_group() {
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        rect.keep { fill: red; }
++    </style>
++    <g/>
++    <rect class="keep" width="10" height="10"/>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "removeEmptyContainers": true }"#, input);
++
++    assert!(
++        count_elements(&output, "g") == 0
++            && has_element_with_attr(&output, "rect", "class", "keep")
++            && count_elements(&output, "rect") == 1,
++        "empty group should still be removed when structural selectors are not involved"
++    );
++}
++
++#[test]
++fn default_pipeline_preserves_structural_selector_anchors() {
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        svg > g.keep > path { fill: red; }
++    </style>
++    <g class="keep" transform="scale(2)">
++        <path d="M0 0h10" fill="red"/>
++        <path d="M0 5h10" fill="red"/>
++    </g>
++</svg>"#;
++
++    let output = optimize_svg(
++        r#"{ "collapseGroups": true, "removeEmptyContainers": true }"#,
++        input,
++    );
++
++    assert!(
++        count_elements_with_attr(&output, "g", "class", "keep") == 1
++            && count_elements(&output, "path") == 2,
++        "the default pipeline should preserve selector anchors while still avoiding unsafe structural rewrites"
++    );
++}
++
++#[test]
++fn default_pipeline_preserves_only_implicated_subtrees() {
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        g.keep > path { fill: red; }
++        path.free { stroke: blue; }
++    </style>
++    <g id="protected">
++        <g class="keep" transform="scale(2)">
++            <path d="M0 0h10" fill="red"/>
++            <path d="M0 5h10" fill="red"/>
++        </g>
++    </g>
++    <g id="free-parent">
++        <g class="free-wrap">
++            <path class="free" d="M0 10h10"/>
++        </g>
++        <g class="free-empty"/>
++    </g>
++</svg>"#;
++
++    let output = optimize_svg(
++        r#"{ "collapseGroups": true, "removeEmptyContainers": true }"#,
++        input,
++    );
++
++    assert!(
++        count_elements_with_attr(&output, "g", "class", "keep") == 1
++            && count_elements_with_attr(&output, "g", "class", "free-empty") == 0,
++        "the default pipeline should preserve only implicated subtrees while still optimizing unrelated ones"
++    );
++}
++
++/// Whether the rule `svg > g > rect` matches an element of the parsed output, i.e. whether a
++/// `rect` has a `g` parent whose parent is the root `svg` element.
++fn root_g_rect_rule_matches(output: &str) -> bool {
++    let document = parse_output(output);
++    let root = document.root_element();
++    document.descendants().any(|node| {
++        node.is_element()
++            && node.tag_name().name() == "rect"
++            && node.parent().is_some_and(|parent| {
++                parent.is_element()
++                    && parent.tag_name().name() == "g"
++                    && parent.parent().is_some_and(|grand_parent| grand_parent == root)
++            })
++    })
++}
++
++#[test]
++fn collapse_groups_does_not_create_new_structure_dependent_match() {
++    // "The optimizer must preserve existing matching behavior for structure-dependent rules."
++    // The rule `svg > g > rect` matches nothing in the input. Flattening either group puts the
++    // `rect` in the place where the rule would start matching it, which changes how the rule
++    // matches the document.
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        svg > g > rect { fill: red; }
++    </style>
++    <g>
++        <g>
++            <rect width="10" height="10"/>
++        </g>
++    </g>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "collapseGroups": true }"#, input);
++
++    assert!(
++        count_elements(&output, "rect") == 1 && !root_g_rect_rule_matches(&output),
++        "a rewrite must not make a structure-dependent rule start matching an element it didn't match before"
++    );
++}
++
++#[test]
++fn collapse_groups_flattens_group_matching_only_one_piece_of_selector() {
++    // "Protection should apply only where the full selector relationship is implicated, not
++    // merely where one piece of that selector appears nearby."
++    // The last `<g>` contains an element matching the `rect` compound of `#m + rect`, but
++    // flattening it can't change what `#m + rect` matches, so it must remain optimizable. Only
++    // the `#m` anchor, which the full relationship of the selector implicates, is preserved.
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        #m + rect { fill: red; }
++    </style>
++    <g id="m">
++        <path d="M0 0h1"/>
++    </g>
++    <rect width="10" height="10"/>
++    <g>
++        <rect width="10" height="10"/>
++    </g>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "collapseGroups": true }"#, input);
++
++    assert!(
++        count_elements(&output, "g") == 1 && has_element_with_attr(&output, "g", "id", "m"),
++        "only the group implicated by the full selector relationship may be preserved; a group which merely matches one piece of the selector must still be optimized"
++    );
++}
++
++#[test]
++fn collapse_groups_preserves_nested_implicated_anchors() {
++    // "The implicated element may be the selector target itself or an anchor whose
++    // relationship to elements outside its subtree affects matching" and "that implication
++    // must be determined from the structure and selector anchors that exist before the
++    // rewrite". Both groups are anchors of `g.a > g.b > rect`; flattening either erases the
++    // relationship the selector depends on.
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        g.a > g.b > rect { fill: red; }
++    </style>
++    <g class="a">
++        <g class="b">
++            <rect width="10" height="10"/>
++        </g>
++    </g>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "collapseGroups": true }"#, input);
++
++    assert!(
++        count_elements_with_attr(&output, "g", "class", "a") == 1
++            && count_elements_with_attr(&output, "g", "class", "b") == 1,
++        "each group implicated by the selector's relationship, as it exists before the rewrite, must remain"
++    );
++}
++
++#[test]
++fn collapse_groups_preserves_general_sibling_selector_anchor() {
++    // "The optimizer must preserve existing matching behavior for structure-dependent rules."
++    // The group is the anchor of `g.keep ~ rect`; flattening it, or moving its attributes onto
++    // the path, would stop the rule from matching the rect.
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        g.keep ~ rect { fill: red; }
++    </style>
++    <g class="keep">
++        <path d="M0 0h1"/>
++    </g>
++    <rect width="10" height="10"/>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "collapseGroups": true }"#, input);
++
++    assert!(
++        has_element_with_attr(&output, "g", "class", "keep") && count_elements(&output, "g") == 1,
++        "group must remain when a general sibling selector depends on it"
++    );
++}
++
++#[test]
++fn collapse_groups_flattens_sibling_unrelated_to_general_sibling_selector() {
++    // "Only the specific element or relationship implicated by a structure-sensitive selector
++    // should block a rewrite; unrelated parts of the same document must remain optimizable."
++    // The plain group sits between the anchor and the target of `g.keep ~ rect`, but a general
++    // sibling selector doesn't depend on adjacency, so flattening it can't change what the rule
++    // matches, and it must remain optimizable.
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        g.keep ~ rect { fill: red; }
++    </style>
++    <g class="keep">
++        <path d="M0 0h1"/>
++    </g>
++    <g>
++        <path d="M0 0h1"/>
++    </g>
++    <rect width="10" height="10"/>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "collapseGroups": true }"#, input);
++
++    assert!(
++        count_elements_with_attr(&output, "g", "class", "keep") == 1
++            && count_elements(&output, "g") == 1,
++        "only the group implicated by the selector's relationship may be preserved; the unrelated sibling must still be optimized"
++    );
++}
++
++#[test]
++fn collapse_groups_preserves_group_that_is_itself_the_selector_target() {
++    // "The implicated element may be the selector target itself or an anchor whose
++    // relationship to elements outside its subtree affects matching."
++    // The group is itself the element `svg > g.keep` matches; moving its `class` onto the path,
++    // or flattening it, would stop the rule from matching it.
++    let input = r#"<svg xmlns="http://www.w3.org/2000/svg">
++    <style>
++        svg > g.keep { fill: red; }
++    </style>
++    <g class="keep">
++        <path d="M0 0h1"/>
++    </g>
++</svg>"#;
++
++    let output = optimize_svg(r#"{ "collapseGroups": true }"#, input);
++
++    assert!(
++        has_element_with_attr(&output, "g", "class", "keep") && count_elements(&output, "g") == 1,
++        "the group must remain, with the attributes its match depends on, when it is itself the target of the selector"
++    );
++}
+diff --git b/test.sh b/test.sh
+new file mode 100755
+index 0000000..60ea178
+--- /dev/null
++++ b/test.sh
+@@ -0,0 +1,16 @@
++#!/bin/bash
++set -e
++set -o pipefail
++
++case "$1" in
++  base)
++    cargo test --release --package oxvg_optimiser --lib
++    ;;
++  new)
++    cargo test --release --package oxvg_optimiser --test test_structural_selectors
++    ;;
++  *)
++    echo "Usage: ./test.sh {base|new}"
++    exit 1
++    ;;
++esac

@@ -1,0 +1,11 @@
+[
+  "encryption/encryption_legacy_contract_test.go",
+  "encryption/encryption_native_contract_test.go",
+  "encryption/encryption_test.go",
+  "fileutil/fileutil_test.go",
+  "handler/encryption_legacy_contract_test.go",
+  "handler/encryption_native_contract_test.go",
+  "handler/handler_encryption_test.go",
+  "handler/jobhandler_test.go",
+  "test.sh"
+]

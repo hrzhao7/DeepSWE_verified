@@ -1,0 +1,4 @@
+[
+  "processor/bounded_memory_test.go",
+  "test.sh"
+]

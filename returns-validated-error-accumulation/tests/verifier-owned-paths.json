@@ -1,0 +1,21 @@
+[
+  "test.sh",
+  "tests/test_validated/__init__.py",
+  "tests/test_validated/_validated_law_cases.py",
+  "tests/test_validated/test_validated_apply.py",
+  "tests/test_validated/test_validated_bind.py",
+  "tests/test_validated/test_validated_combine.py",
+  "tests/test_validated/test_validated_converters.py",
+  "tests/test_validated/test_validated_decorator.py",
+  "tests/test_validated/test_validated_do.py",
+  "tests/test_validated/test_validated_equality.py",
+  "tests/test_validated/test_validated_fold.py",
+  "tests/test_validated/test_validated_integration.py",
+  "tests/test_validated/test_validated_laws.py",
+  "tests/test_validated/test_validated_map.py",
+  "tests/test_validated/test_validated_pipeline.py",
+  "tests/test_validated/test_validated_pointfree.py",
+  "tests/test_validated/test_validated_spec.py",
+  "tests/test_validated/test_validated_swap.py",
+  "tests/test_validated/test_validated_unwrap.py"
+]

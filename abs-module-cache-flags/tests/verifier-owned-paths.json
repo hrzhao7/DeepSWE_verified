@@ -1,0 +1,5 @@
+[
+  "evaluator/builtin_functions_test.go",
+  "repl/repl_test.go",
+  "test.sh"
+]

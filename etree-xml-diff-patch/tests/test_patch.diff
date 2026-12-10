@@ -1,0 +1,1634 @@
+diff --git b/diff_test.go b/diff_test.go
+new file mode 100755
+index 0000000..4cbb1cd
+--- /dev/null
++++ b/diff_test.go
+@@ -0,0 +1,1256 @@
++//go:build diff
++// +build diff
++
++package etree
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestOpTypeString(t *testing.T) {
++	tests := []struct {
++		op   testOpType
++		want string
++	}{
++		{testOpAdd, "add"},
++		{testOpRemove, "remove"},
++		{testOpReplace, "replace"},
++		{testOpMove, "move"},
++		{testOpUpdateAttr, "update-attr"},
++		{testOpUpdateText, "update-text"},
++	}
++	for _, tt := range tests {
++		if got := testOpString(t, tt.op); got != tt.want {
++			t.Errorf("OpType.String() = %v, want %v", got, tt.want)
++		}
++	}
++}
++
++func TestDiffBasic(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><item id="1">A</item></root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root><item id="1">B</item></root>`)
++	ops, err := testDiff(t, base, target, testDefaultDiffOptions(t))
++	if err != nil {
++		t.Fatalf("Diff failed: %v", err)
++	}
++	found := false
++	for _, op := range ops {
++		if op.Type == testOpUpdateText {
++			found = true
++			if op.NewValue != "B" {
++				t.Errorf("Expected NewValue 'B', got %v", op.NewValue)
++			}
++		}
++	}
++	if !found {
++		t.Error("Expected UpdateText operation")
++	}
++}
++
++func TestDiffPipelineComplex(t *testing.T) {
++	baseXML := `<root><item id="1">A</item><item id="2">B</item></root>`
++	targetXML := `<root><item id="1">A changed</item><added>new</added></root>`
++	base := NewDocument()
++	base.ReadFromString(baseXML)
++	target := NewDocument()
++	target.ReadFromString(targetXML)
++	ops, err := testDiff(t, base, target, testDefaultDiffOptions(t))
++	if err != nil {
++		t.Fatalf("Diff failed: %v", err)
++	}
++	if len(ops) == 0 {
++		t.Fatal("Expected at least one diff operation")
++	}
++	patch := testGeneratePatch(t, ops)
++	applied := NewDocument()
++	applied.ReadFromString(baseXML)
++	if err := testApplyPatch(t, applied, patch); err != nil {
++		t.Fatalf("ApplyPatch failed: %v", err)
++	}
++	appliedStr, _ := applied.WriteToString()
++	if !strings.Contains(appliedStr, "A changed") {
++		t.Errorf("Missing text update in result: %s", appliedStr)
++	}
++	if !strings.Contains(appliedStr, "added") || !strings.Contains(appliedStr, "new") {
++		t.Errorf("Missing added element in result: %s", appliedStr)
++	}
++	if strings.Contains(appliedStr, "id=\"2\"") {
++		t.Errorf("Removed element still present: %s", appliedStr)
++	}
++}
++
++func TestApplyPatchRemoveTextAndAttr(t *testing.T) {
++	doc := NewDocument()
++	doc.ReadFromString(`<root><item color="red">text</item></root>`)
++	p1 := NewDocument()
++	p1.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"><remove sel="/root/item/text()"/></diff>`)
++	if err := testApplyPatch(t, doc, p1); err != nil {
++		t.Fatal(err)
++	}
++	if doc.FindElement("//item").Text() != "" {
++		t.Error("Text not removed")
++	}
++	p2 := NewDocument()
++	p2.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"><remove sel="/root/item/@color"/></diff>`)
++	if err := testApplyPatch(t, doc, p2); err != nil {
++		t.Fatal(err)
++	}
++	if doc.FindElement("//item").SelectAttr("color") != nil {
++		t.Error("Attribute not removed")
++	}
++}
++
++func TestApplyPatchReplaceElement(t *testing.T) {
++	doc := NewDocument()
++	doc.ReadFromString(`<root><old>text</old></root>`)
++	patchDoc := NewDocument()
++	patchDoc.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"><replace sel="/root/old"><new>replaced</new></replace></diff>`)
++	if err := testApplyPatch(t, doc, patchDoc); err != nil {
++		t.Fatalf("ApplyPatch failed: %v", err)
++	}
++	newElem := doc.Root().FindElement("new")
++	if newElem == nil {
++		t.Error("Expected <new> element after replace")
++	} else if newElem.Text() != "replaced" {
++		t.Errorf("Expected text replaced, got %s", newElem.Text())
++	}
++}
++
++func TestDiffIdentityContentHashDeep(t *testing.T) {
++	baseXML := `<root><item><val>1</val></item><item><val>2</val></item></root>`
++	targetXML := `<root><item><val>2</val><extra/></item><item><val>1</val></item></root>`
++	opts := testDefaultDiffOptions(t)
++	opts.IdentityMode = testIdentityContentHash
++	opts.IgnoreOrder = true
++	base := NewDocument()
++	base.ReadFromString(baseXML)
++	target := NewDocument()
++	target.ReadFromString(targetXML)
++	ops, err := testDiff(t, base, target, opts)
++	if err != nil {
++		t.Fatalf("Diff with ContentHash failed: %v", err)
++	}
++	hasAdd := false
++	for _, op := range ops {
++		if op.Type == testOpAdd {
++			hasAdd = true
++		}
++	}
++	if !hasAdd {
++		t.Error("Expected at least an add op for <extra/> element")
++	}
++}
++
++func TestElementsDeepEqual(t *testing.T) {
++	doc1 := NewDocument()
++	doc1.ReadFromString(`<root><a>text</a></root>`)
++	doc2 := NewDocument()
++	doc2.ReadFromString(`<root><a>text</a></root>`)
++	if !testElementsDeepEqual(t, doc1.Root(), doc2.Root()) {
++		t.Error("Identical roots should be equal")
++	}
++	doc3 := NewDocument()
++	doc3.ReadFromString(`<root><b>text</b></root>`)
++	if testElementsDeepEqual(t, doc1.Root(), doc3.Root()) {
++		t.Error("Different tags should not be equal")
++	}
++	if !testElementsDeepEqual(t, nil, nil) {
++		t.Error("Two nil should be equal")
++	}
++	if testElementsDeepEqual(t, nil, doc1.Root()) {
++		t.Error("nil vs non-nil should not be equal")
++	}
++	d1 := NewDocument()
++	d1.ReadFromString(`<r><a x="1" y="2"/></r>`)
++	d2 := NewDocument()
++	d2.ReadFromString(`<r><a x="1" y="CHANGED"/></r>`)
++	if testElementsDeepEqual(t, d1.Root(), d2.Root()) {
++		t.Error("Different attribute values should not be equal")
++	}
++}
++
++func TestDiffElementDeepEqualMethod(t *testing.T) {
++	doc1 := NewDocument()
++	doc1.ReadFromString(`<root><a>text</a></root>`)
++	doc2 := NewDocument()
++	doc2.ReadFromString(`<root><a>text</a></root>`)
++	if !testElementDeepEqual(t, doc1.Root(), doc2.Root()) {
++		t.Error("Element.DeepEqual: identical roots should be equal")
++	}
++	doc3 := NewDocument()
++	doc3.ReadFromString(`<root><b>text</b></root>`)
++	if testElementDeepEqual(t, doc1.Root(), doc3.Root()) {
++		t.Error("Element.DeepEqual: different children should not be equal")
++	}
++	d1 := NewDocument()
++	d1.ReadFromString(`<r><a><b><c/></b></a></r>`)
++	d2 := NewDocument()
++	d2.ReadFromString(`<r><a><b><d/></b></a></r>`)
++	if testElementDeepEqual(t, d1.Root(), d2.Root()) {
++		t.Error("Element.DeepEqual: deeply nested difference should not be equal")
++	}
++}
++
++func TestDiffViaDocumentMethod(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><item>A</item></root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root><item>B</item></root>`)
++	ops, err := testDocumentDiff(t, base, target, testDefaultDiffOptions(t))
++	if err != nil {
++		t.Fatalf("Document.Diff failed: %v", err)
++	}
++	found := false
++	for _, op := range ops {
++		if op.Type == testOpUpdateText && op.NewValue == "B" {
++			found = true
++		}
++	}
++	if !found {
++		t.Error("Document.Diff should return UpdateText operation")
++	}
++}
++
++func TestApplyPatchViaDocumentMethod(t *testing.T) {
++	doc := NewDocument()
++	doc.ReadFromString(`<root><item>A</item></root>`)
++	patchDoc := NewDocument()
++	patchDoc.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"><replace sel="/root/item/text()">B</replace></diff>`)
++	if err := testDocumentPatch(t, doc, patchDoc); err != nil {
++		t.Fatalf("Document.Patch failed: %v", err)
++	}
++	item := doc.FindElement("//item")
++	if item == nil {
++		t.Fatal("item element not found after patch")
++	}
++	if item.Text() != "B" {
++		t.Errorf("Expected text 'B', got %q", item.Text())
++	}
++}
++
++func TestDiffPatchRoundtripViaDocumentMethods(t *testing.T) {
++	baseXML := `<root><item>A</item></root>`
++	targetXML := `<root><item>CHANGED</item></root>`
++	base := NewDocument()
++	base.ReadFromString(baseXML)
++	target := NewDocument()
++	target.ReadFromString(targetXML)
++	ops, err := testDocumentDiff(t, base, target, testDefaultDiffOptions(t))
++	if err != nil {
++		t.Fatalf("Document.Diff failed: %v", err)
++	}
++	patch := testGeneratePatch(t, ops)
++	baseCopy := NewDocument()
++	baseCopy.ReadFromString(baseXML)
++	if err := testDocumentPatch(t, baseCopy, patch); err != nil {
++		t.Fatal(err)
++	}
++	out, _ := baseCopy.WriteToString()
++	if !strings.Contains(out, "CHANGED") {
++		t.Errorf("Roundtrip failed: %s", out)
++	}
++}
++
++func TestDiffMove(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><a id="1"/><b id="2"/></root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root><b id="2"/><a id="1"/></root>`)
++	opts := testDefaultDiffOptions(t)
++	opts.IdentityMode = testIdentityKeyAttribute
++	opts.KeyAttributes = map[string]string{"a": "id", "b": "id"}
++	ops, _ := testDiff(t, base, target, opts)
++	hasMove := false
++	for _, op := range ops {
++		if op.Type == testOpMove {
++			hasMove = true
++		}
++	}
++	if !hasMove {
++		t.Error("Expected Move operation")
++	}
++}
++
++func TestDiffIgnoreWhitespace(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root>  text  </root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root>text</root>`)
++	opts := testDefaultDiffOptions(t)
++	opts.IgnoreWhitespace = true
++	ops, _ := testDiff(t, base, target, opts)
++	if len(ops) != 0 {
++		t.Errorf("Expected no diff with IgnoreWhitespace=true, got %d", len(ops))
++	}
++	opts.IgnoreWhitespace = false
++	ops, _ = testDiff(t, base, target, opts)
++	if len(ops) == 0 {
++		t.Error("Expected diff with IgnoreWhitespace=false")
++	}
++}
++
++func TestDiffIgnoreAttrs(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root item="1"/>`)
++	target := NewDocument()
++	target.ReadFromString(`<root item="2"/>`)
++	opts := testDefaultDiffOptions(t)
++	opts.IgnoreAttrs = []string{"item"}
++	ops, _ := testDiff(t, base, target, opts)
++	if len(ops) != 0 {
++		t.Errorf("Expected no diff with IgnoreAttrs, got %d", len(ops))
++	}
++}
++
++func TestDiffNoMoveWithIgnoreOrder(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><a id="1"/><b id="2"/></root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root><b id="2"/><a id="1"/></root>`)
++	opts := testDefaultDiffOptions(t)
++	opts.IgnoreOrder = true
++	opts.IdentityMode = testIdentityKeyAttribute
++	opts.KeyAttributes = map[string]string{"a": "id", "b": "id"}
++	ops, _ := testDiff(t, base, target, opts)
++	for _, op := range ops {
++		if op.Type == testOpMove {
++			t.Error("OpMove generated with IgnoreOrder=true")
++		}
++	}
++}
++
++func TestDiffElementReplace(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><item id="1">A</item></root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root><other id="1">B</other></root>`)
++	opts := testDefaultDiffOptions(t)
++	opts.IdentityMode = testIdentityKeyAttribute
++	opts.KeyAttributes = map[string]string{"item": "id", "other": "id"}
++	ops, _ := testDiff(t, base, target, opts)
++	hasReplace := false
++	for _, op := range ops {
++		if op.Type == testOpReplace {
++			hasReplace = true
++		}
++	}
++	if !hasReplace {
++		t.Error("Expected OpReplace for cross-tag match")
++	}
++}
++
++func TestDiffOperationStringFormat(t *testing.T) {
++	addOp := testDiffOperation{Type: testOpAdd, Path: "/root/item"}
++	s := testOperationString(t, addOp)
++	if !strings.Contains(s, "ADD") || !strings.Contains(s, "/root/item") {
++		t.Errorf("ADD String() wrong: %q", s)
++	}
++	moveOp := testDiffOperation{Type: testOpMove, OldPath: "/root/a[1]", NewPath: "/root/a[2]"}
++	s = testOperationString(t, moveOp)
++	if !strings.Contains(s, "MOVE") || !strings.Contains(s, "/root/a[1]") || !strings.Contains(s, "/root/a[2]") {
++		t.Errorf("MOVE String() should include both paths: %q", s)
++	}
++	textOp := testDiffOperation{Type: testOpUpdateText, Path: "/root/item[1]"}
++	s = testOperationString(t, textOp)
++	if !strings.Contains(s, "UPDATE-TEXT") || !strings.Contains(s, "/root/item[1]") {
++		t.Errorf("UPDATE-TEXT String() wrong: %q", s)
++	}
++	attrOp := testDiffOperation{Type: testOpUpdateAttr, Path: "/root/item", AttrName: "id"}
++	s = testOperationString(t, attrOp)
++	if !strings.Contains(s, "UPDATE-ATTR") || !strings.Contains(s, "/root/item") || !strings.Contains(s, "id") {
++		t.Errorf("UPDATE-ATTR String() wrong: %q", s)
++	}
++}
++
++func TestDiffGeneratePatchSelFormat(t *testing.T) {
++	ops := []testDiffOperation{
++		{Type: testOpAdd, Path: "/root", NewValue: func() *Element {
++			e := &Element{}
++			e.Tag = "item"
++			e.SetText("new")
++			return e
++		}()},
++		{Type: testOpRemove, Path: "/root/item[2]"},
++		{Type: testOpUpdateText, Path: "/root/item[1]", NewValue: "changed"},
++		{Type: testOpUpdateAttr, Path: "/root/item[1]", AttrName: "color", OldValue: "red", NewValue: "blue"},
++	}
++	patch := testGeneratePatch(t, ops)
++	xml, _ := patch.WriteToString()
++	if !strings.Contains(xml, `xmlns="urn:ietf:params:xml:ns:patch-ops"`) {
++		t.Errorf("Patch missing required namespace: %s", xml)
++	}
++	if !strings.Contains(xml, `sel="/root"`) {
++		t.Errorf("Add sel should target parent path /root: %s", xml)
++	}
++	if !strings.Contains(xml, `sel="/root/item[2]"`) {
++		t.Errorf("Remove sel missing positional predicate: %s", xml)
++	}
++	if !strings.Contains(xml, `sel="/root/item[1]/text()"`) {
++		t.Errorf("UpdateText sel should end with /text(): %s", xml)
++	}
++	if !strings.Contains(xml, `sel="/root/item[1]/@color"`) {
++		t.Errorf("UpdateAttr sel should end with /@color: %s", xml)
++	}
++}
++
++func TestDiffGeneratePatchUpdateTextMapsToReplace(t *testing.T) {
++	ops := []testDiffOperation{
++		{Type: testOpUpdateText, Path: "/root/item", NewValue: "new text"},
++	}
++	patch := testGeneratePatch(t, ops)
++	xml, _ := patch.WriteToString()
++	if !strings.Contains(xml, "<replace") {
++		t.Errorf("OpUpdateText should map to <replace>: %s", xml)
++	}
++	if strings.Contains(xml, "<add") {
++		t.Errorf("OpUpdateText should NOT produce <add>: %s", xml)
++	}
++}
++
++func TestDiffGeneratePatchUpdateAttrMapsToReplace(t *testing.T) {
++	ops := []testDiffOperation{
++		{Type: testOpUpdateAttr, Path: "/root/item", AttrName: "id", OldValue: "old", NewValue: "42"},
++	}
++	patch := testGeneratePatch(t, ops)
++	xml, _ := patch.WriteToString()
++	if !strings.Contains(xml, "<replace") {
++		t.Errorf("OpUpdateAttr should map to <replace>: %s", xml)
++	}
++	if !strings.Contains(xml, `sel="/root/item/@id"`) {
++		t.Errorf("OpUpdateAttr sel should end with /@id: %s", xml)
++	}
++}
++
++func TestGeneratePatchAttributeAddEncoding(t *testing.T) {
++	ops := []testDiffOperation{
++		{Type: testOpUpdateAttr, Path: "/root/item", AttrName: "color", OldValue: nil, NewValue: "red"},
++	}
++	patch := testGeneratePatch(t, ops)
++	xml, _ := patch.WriteToString()
++	// New attribute addition must produce <add> with type="attribute" and name="..."
++	if !strings.Contains(xml, "<add") {
++		t.Errorf("New attribute should produce <add>, got: %s", xml)
++	}
++	if !strings.Contains(xml, `type="attribute"`) {
++		t.Errorf("Attribute add should include type=\"attribute\": %s", xml)
++	}
++	if !strings.Contains(xml, `name="color"`) {
++		t.Errorf("Attribute add should include name=\"color\": %s", xml)
++	}
++	if !strings.Contains(xml, `sel="/root/item"`) {
++		t.Errorf("Attribute add sel should be parent path /root/item: %s", xml)
++	}
++	if strings.Contains(xml, "/@color") {
++		t.Errorf("New attribute add should NOT use /@attrname selector: %s", xml)
++	}
++}
++
++func TestApplyPatchAttributeAdd(t *testing.T) {
++	doc := NewDocument()
++	doc.ReadFromString(`<root><item>text</item></root>`)
++	patchDoc := NewDocument()
++	patchDoc.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"><add sel="/root/item" type="attribute" name="color">blue</add></diff>`)
++	if err := testApplyPatch(t, doc, patchDoc); err != nil {
++		t.Fatalf("ApplyPatch attribute add failed: %v", err)
++	}
++	item := doc.FindElement("//item")
++	if item == nil {
++		t.Fatal("item element not found")
++	}
++	attr := item.SelectAttr("color")
++	if attr == nil {
++		t.Error("Expected 'color' attribute to be added")
++	} else if attr.Value != "blue" {
++		t.Errorf("Expected attribute value 'blue', got %q", attr.Value)
++	}
++}
++
++
++func TestDiffElementDeepEqualNil(t *testing.T) {
++	var nilElem *Element
++	doc := NewDocument()
++	doc.ReadFromString(`<r/>`)
++	root := doc.Root()
++	if !testElementDeepEqual(t, nilElem, nil) {
++		t.Error("nil.DeepEqual(nil) should be true")
++	}
++	if testElementDeepEqual(t, nilElem, root) {
++		t.Error("nil.DeepEqual(non-nil) should be false")
++	}
++	if testElementDeepEqual(t, root, nil) {
++		t.Error("non-nil.DeepEqual(nil) should be false")
++	}
++}
++
++func TestMerge3Way(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><item>Original</item></root>`)
++	ours := NewDocument()
++	ours.ReadFromString(`<root><item>Ours</item></root>`)
++	theirs := NewDocument()
++	theirs.ReadFromString(`<root><item>Original</item><extra/></root>`)
++	res, conflicts, err := testMerge3Way(t, base, ours, theirs, testDefaultMergeOptions(t))
++	if err != nil {
++		t.Fatalf("Merge failed: %v", err)
++	}
++	if len(conflicts) != 0 {
++		t.Errorf("Expected no conflicts, got %d", len(conflicts))
++	}
++	if res.FindElement("//item") == nil || res.FindElement("//item").Text() != "Ours" {
++		t.Error("Merged result missing our text change")
++	}
++	if res.FindElement("//extra") == nil {
++		t.Error("Merged result missing their addition")
++	}
++}
++
++func TestMerge3WayConflict(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><item>Original</item></root>`)
++	ours := NewDocument()
++	ours.ReadFromString(`<root><item>Ours</item></root>`)
++	theirs := NewDocument()
++	theirs.ReadFromString(`<root><item>Theirs</item></root>`)
++	_, conflicts, _ := testMerge3Way(t, base, ours, theirs, testDefaultMergeOptions(t))
++	if len(conflicts) != 1 || conflicts[0].Type != testConflictBothModified {
++		t.Errorf("Expected one BothModified conflict, got %v", conflicts)
++	}
++}
++
++func TestMerge3WayModifyDeleteConflict(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><item>Original</item><extra>data</extra></root>`)
++	ours := NewDocument()
++	ours.ReadFromString(`<root><item>Original</item><extra>modified</extra></root>`)
++	theirs := NewDocument()
++	theirs.ReadFromString(`<root><item>Original</item></root>`)
++	_, conflicts, _ := testMerge3Way(t, base, ours, theirs, testDefaultMergeOptions(t))
++	hasModDel := false
++	for _, c := range conflicts {
++		if c.Type == testConflictModifyDelete {
++			hasModDel = true
++		}
++	}
++	if !hasModDel {
++		t.Error("Expected ConflictModifyDelete")
++	}
++}
++
++func TestMerge3WayStructuralConflict(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><parent><child>Data</child></parent></root>`)
++	ours := NewDocument()
++	ours.ReadFromString(`<root/>`)
++	theirs := NewDocument()
++	theirs.ReadFromString(`<root><parent><child>Data</child><child>New</child></parent></root>`)
++	_, conflicts, _ := testMerge3Way(t, base, ours, theirs, testDefaultMergeOptions(t))
++	hasStructural := false
++	for _, c := range conflicts {
++		if c.Type == testConflictStructural {
++			hasStructural = true
++		}
++	}
++	if !hasStructural {
++		t.Error("Expected ConflictStructural when one side deletes parent while other adds children")
++	}
++}
++
++func TestMerge3WayAutoResolveOurs(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><item>Original</item></root>`)
++	ours := NewDocument()
++	ours.ReadFromString(`<root><item>Our Change</item></root>`)
++	theirs := NewDocument()
++	theirs.ReadFromString(`<root><item>Their Change</item></root>`)
++	opts := testDefaultMergeOptions(t)
++	opts.AutoResolve = true
++	opts.DefaultResolution = testResolutionOurs
++	result, conflicts, _ := testMerge3Way(t, base, ours, theirs, opts)
++	for _, c := range conflicts {
++		if !c.Resolved {
++			t.Error("Expected conflict to be auto-resolved")
++		}
++	}
++	item := result.FindElement("//item")
++	if item == nil {
++		t.Fatal("item element not found in merged result")
++	}
++	if item.Text() != "Our Change" {
++		t.Errorf("Expected 'Our Change', got %q", item.Text())
++	}
++}
++
++func TestMerge3WayAutoResolveTheirs(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><item>Original</item></root>`)
++	ours := NewDocument()
++	ours.ReadFromString(`<root><item>Our Change</item></root>`)
++	theirs := NewDocument()
++	theirs.ReadFromString(`<root><item>Their Change</item></root>`)
++	opts := testDefaultMergeOptions(t)
++	opts.AutoResolve = true
++	opts.DefaultResolution = testResolutionTheirs
++	result, _, _ := testMerge3Way(t, base, ours, theirs, opts)
++	item := result.FindElement("//item")
++	if item == nil {
++		t.Fatal("item element not found in merged result")
++	}
++	if item.Text() != "Their Change" {
++		t.Errorf("Expected 'Their Change', got %q", item.Text())
++	}
++}
++
++func TestMergeConflictResolve(t *testing.T) {
++	c := testMergeConflict{Path: "/root/item", OursValue: "ours", TheirsValue: "theirs", Type: testConflictBothModified}
++	testResolve(t, &c, testResolutionOurs, nil)
++	if !c.Resolved || c.Resolution != "ours" {
++		t.Errorf("Resolution wrong: %v, %v", c.Resolved, c.Resolution)
++	}
++	testResolve(t, &c, testResolutionTheirs, nil)
++	if c.Resolution != "theirs" {
++		t.Errorf("Resolution wrong: %v", c.Resolution)
++	}
++	testResolve(t, &c, testResolutionCustom, "custom")
++	if c.Resolution != "custom" {
++		t.Errorf("Resolution wrong: %v", c.Resolution)
++	}
++}
++
++func TestConflictTypeString(t *testing.T) {
++	tests := []struct {
++		ct   testConflictType
++		want string
++	}{
++		{testConflictBothModified, "both-modified"},
++		{testConflictModifyDelete, "modify-delete"},
++		{testConflictStructural, "structural"},
++	}
++	for _, tc := range tests {
++		if testConflictString(t, tc.ct) != tc.want {
++			t.Errorf("ConflictType %d String() = %q, want %q", tc.ct, testConflictString(t, tc.ct), tc.want)
++		}
++	}
++}
++
++func TestDiffDefaultOptions(t *testing.T) {
++	d := testDefaultDiffOptions(t)
++	if d.IdentityMode != testIdentityPosition || !d.IgnoreWhitespace || d.IgnoreOrder || d.KeyAttributes != nil {
++		t.Errorf("Unexpected default diff options: %+v", d)
++	}
++	m := testDefaultMergeOptions(t)
++	if m.DefaultResolution != testResolutionOurs || m.AutoResolve {
++		t.Errorf("Unexpected default merge options: %+v", m)
++	}
++}
++
++func TestApplyPatchNilDocuments(t *testing.T) {
++	err := testApplyPatch(t, nil, nil)
++	if err == nil {
++		t.Error("Expected error for both nil documents")
++	}
++	doc := NewDocument()
++	doc.ReadFromString(`<root/>`)
++	patch := NewDocument()
++	patch.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"/>`)
++	if testApplyPatch(t, nil, patch) == nil {
++		t.Error("Expected error when doc is nil")
++	}
++	if testApplyPatch(t, doc, nil) == nil {
++		t.Error("Expected error when patch is nil")
++	}
++}
++
++func TestMerge3WayNilDocuments(t *testing.T) {
++	_, _, err := testMerge3Way(t, nil, nil, nil, testDefaultMergeOptions(t))
++	if err == nil {
++		t.Error("Expected error for all nil documents")
++	}
++	doc := NewDocument()
++	doc.ReadFromString(`<root/>`)
++	if _, _, err = testMerge3Way(t, nil, doc, doc, testDefaultMergeOptions(t)); err == nil {
++		t.Error("Expected error when base is nil")
++	}
++	if _, _, err = testMerge3Way(t, doc, nil, doc, testDefaultMergeOptions(t)); err == nil {
++		t.Error("Expected error when ours is nil")
++	}
++	if _, _, err = testMerge3Way(t, doc, doc, nil, testDefaultMergeOptions(t)); err == nil {
++		t.Error("Expected error when theirs is nil")
++	}
++}
++
++func TestDiffNilDocuments(t *testing.T) {
++	_, err := testDiff(t, nil, nil, testDefaultDiffOptions(t))
++	if err == nil {
++		t.Error("Expected error for both nil documents")
++	}
++	doc := NewDocument()
++	doc.ReadFromString(`<root/>`)
++	if _, err = testDiff(t, nil, doc, testDefaultDiffOptions(t)); err == nil {
++		t.Error("Expected error when base is nil")
++	}
++	if _, err = testDiff(t, doc, nil, testDefaultDiffOptions(t)); err == nil {
++		t.Error("Expected error when target is nil")
++	}
++}
++
++func TestApplyPatchAddAppendOrder(t *testing.T) {
++	doc := NewDocument()
++	doc.ReadFromString(`<root><existing>1</existing></root>`)
++	patchDoc := NewDocument()
++	patchDoc.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"><add sel="/root"><appended>2</appended></add></diff>`)
++	if err := testApplyPatch(t, doc, patchDoc); err != nil {
++		t.Fatal(err)
++	}
++	children := doc.Root().ChildElements()
++	if len(children) != 2 {
++		t.Fatalf("Expected 2 children, got %d", len(children))
++	}
++	if children[0].Tag != "existing" {
++		t.Errorf("First child should be existing, got %s", children[0].Tag)
++	}
++	if children[1].Tag != "appended" {
++		t.Errorf("Second child should be appended, got %s", children[1].Tag)
++	}
++}
++
++func TestDiffDocumentMerge3WayMethod(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><item>Original</item></root>`)
++	ours := NewDocument()
++	ours.ReadFromString(`<root><item>Ours</item></root>`)
++	theirs := NewDocument()
++	theirs.ReadFromString(`<root><item>Original</item><added>new</added></root>`)
++	result, conflicts, err := testDocumentMerge(t, base, ours, theirs, testDefaultMergeOptions(t))
++	if err != nil {
++		t.Fatalf("Merge3Way failed: %v", err)
++	}
++	if result == nil {
++		t.Fatal("Expected non-nil result")
++	}
++	if len(conflicts) != 0 {
++		t.Errorf("Expected no conflicts for non-overlapping changes, got %d", len(conflicts))
++	}
++	resultStr, _ := result.WriteToString()
++	if !strings.Contains(resultStr, "Ours") {
++		t.Errorf("Expected ours change in merge result: %s", resultStr)
++	}
++	if !strings.Contains(resultStr, "added") {
++		t.Errorf("Expected theirs added element in merge result: %s", resultStr)
++	}
++}
++
++func TestReversePatchNil(t *testing.T) {
++	_, err := testReversePatch(t, nil)
++	if err == nil {
++		t.Error("Expected error for nil patch")
++	}
++}
++
++func TestReversePatchAddBecomesRemove(t *testing.T) {
++	patch := NewDocument()
++	patch.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"><add sel="/root"><item>new</item></add></diff>`)
++	rev, err := testReversePatch(t, patch)
++	if err != nil {
++		t.Fatalf("ReversePatch failed: %v", err)
++	}
++	xml, _ := rev.WriteToString()
++	if !strings.Contains(xml, "remove") {
++		t.Errorf("Reversed add should produce remove: %s", xml)
++	}
++}
++
++func TestReversePatchReverseOrder(t *testing.T) {
++	patch := NewDocument()
++	patch.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"><add sel="/root"><a/></add><remove sel="/root/b[1]"/></diff>`)
++	rev, err := testReversePatch(t, patch)
++	if err != nil {
++		t.Fatalf("ReversePatch failed: %v", err)
++	}
++	root := rev.Root()
++	children := root.ChildElements()
++	if len(children) < 2 {
++		t.Fatalf("Expected at least 2 reversed ops, got %d", len(children))
++	}
++	// First reversed op should be from the last original op (remove → add)
++	if children[0].Tag != "add" {
++		t.Errorf("First reversed op should be add (from remove), got %s", children[0].Tag)
++	}
++}
++
++func TestDiffSummaryCounts(t *testing.T) {
++	ops := []testDiffOperation{
++		{Type: testOpAdd, Path: "/root/a"},
++		{Type: testOpAdd, Path: "/root/b"},
++		{Type: testOpRemove, Path: "/root/c[1]"},
++		{Type: testOpUpdateText, Path: "/root/d"},
++		{Type: testOpUpdateAttr, Path: "/root/e", AttrName: "id"},
++		{Type: testOpReplace, Path: "/root/f"},
++		{Type: testOpMove, OldPath: "/root/g[1]", NewPath: "/root/g[2]"},
++	}
++	s := testNewDiffSummary(t, ops)
++	if s.Additions() != 2 {
++		t.Errorf("Expected 2 additions, got %d", s.Additions())
++	}
++	if s.Removals() != 1 {
++		t.Errorf("Expected 1 removal, got %d", s.Removals())
++	}
++	if s.Modifications() != 3 {
++		t.Errorf("Expected 3 modifications, got %d", s.Modifications())
++	}
++	if s.Moves() != 1 {
++		t.Errorf("Expected 1 move, got %d", s.Moves())
++	}
++	if s.Total() != 7 {
++		t.Errorf("Expected 7 total, got %d", s.Total())
++	}
++	if !s.HasChanges() {
++		t.Error("Expected HasChanges to be true")
++	}
++	str := s.String()
++	if str != "2 additions, 1 removals, 3 modifications, 1 moves" {
++		t.Errorf("String format wrong: %s", str)
++	}
++}
++
++func TestDiffSummaryEmpty(t *testing.T) {
++	s := testNewDiffSummary(t, nil)
++	if s.HasChanges() {
++		t.Error("Empty summary should not have changes")
++	}
++	if s.Total() != 0 {
++		t.Errorf("Expected 0 total, got %d", s.Total())
++	}
++}
++
++func TestReversePatchAttributeAdd(t *testing.T) {
++	patch := NewDocument()
++	patch.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"><add sel="/root" type="attribute" name="color">red</add></diff>`)
++	rev, err := testReversePatch(t, patch)
++	if err != nil {
++		t.Fatalf("ReversePatch failed: %v", err)
++	}
++	xml, _ := rev.WriteToString()
++	// Attribute add should become remove with /@attrName selector
++	if !strings.Contains(xml, "remove") {
++		t.Errorf("Reversed attribute add should produce remove: %s", xml)
++	}
++	if !strings.Contains(xml, "/@color") {
++		t.Errorf("Reversed attribute add should target /@color: %s", xml)
++	}
++}
++
++func TestReversePatchRemoveText(t *testing.T) {
++	patch := NewDocument()
++	patch.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"><remove sel="/root/item/text()"/></diff>`)
++	rev, err := testReversePatch(t, patch)
++	if err != nil {
++		t.Fatalf("ReversePatch failed: %v", err)
++	}
++	root := rev.Root()
++	children := root.ChildElements()
++	if len(children) == 0 {
++		t.Fatal("Expected at least one reversed op")
++	}
++	// Text remove should map to replace
++	if children[0].Tag != "replace" {
++		t.Errorf("Text remove should become replace, got %s", children[0].Tag)
++	}
++}
++
++func TestReversePatchReplaceStaysReplace(t *testing.T) {
++	patch := NewDocument()
++	patch.ReadFromString(`<diff xmlns="urn:ietf:params:xml:ns:patch-ops"><replace sel="/root/item"><newitem>replaced</newitem></replace></diff>`)
++	rev, err := testReversePatch(t, patch)
++	if err != nil {
++		t.Fatalf("ReversePatch failed: %v", err)
++	}
++	root := rev.Root()
++	children := root.ChildElements()
++	if len(children) == 0 {
++		t.Fatal("Expected at least one reversed op")
++	}
++	if children[0].Tag != "replace" {
++		t.Errorf("Replace should stay replace, got %s", children[0].Tag)
++	}
++}
++
++func TestElementDeepEqualNamespace(t *testing.T) {
++	a := NewElement("item")
++	a.Space = "ns"
++	a.SetText("hello")
++	b := NewElement("item")
++	b.Space = "ns"
++	b.SetText("hello")
++	if !testElementDeepEqual(t, a, b) {
++		t.Error("Elements with same namespace should be equal")
++	}
++	c := NewElement("item")
++	c.Space = "other"
++	c.SetText("hello")
++	if testElementDeepEqual(t, a, c) {
++		t.Error("Elements with different namespaces should not be equal")
++	}
++}
++
++func TestDiffOpAddUsesParentPath(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><a>1</a></root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root><a>1</a><b>2</b></root>`)
++
++	ops, err := testDiff(t, base, target, testDefaultDiffOptions(t))
++	if err != nil {
++		t.Fatalf("Diff failed: %v", err)
++	}
++	found := false
++	for _, op := range ops {
++		if op.Type == testOpAdd {
++			found = true
++			// Path should be the parent "/root" (or "/root[1]"), not the child "/root/b"
++			if op.Path != "/root" && op.Path != "/root[1]" {
++				t.Errorf("OpAdd Path should be parent path '/root', got '%s'", op.Path)
++			}
++		}
++	}
++	if !found {
++		t.Error("Expected at least one OpAdd operation")
++	}
++}
++
++func TestMerge3WayNonConflictingBothApplied(t *testing.T) {
++	// Base has two items. Ours changes first, theirs changes second.
++	// No conflict -- both changes should appear in the merged result.
++	base := NewDocument()
++	base.ReadFromString(`<root><a>1</a><b>2</b></root>`)
++	ours := NewDocument()
++	ours.ReadFromString(`<root><a>changed-a</a><b>2</b></root>`)
++	theirs := NewDocument()
++	theirs.ReadFromString(`<root><a>1</a><b>changed-b</b></root>`)
++	opts := testDefaultMergeOptions(t)
++	result, conflicts, err := testMerge3Way(t, base, ours, theirs, opts)
++	if err != nil {
++		t.Fatalf("Merge3Way error: %v", err)
++	}
++	if len(conflicts) != 0 {
++		t.Errorf("Expected no conflicts, got %d", len(conflicts))
++	}
++	a := result.FindElement("//a")
++	if a == nil {
++		t.Fatal("element <a> not found in merged result")
++	}
++	if a.Text() != "changed-a" {
++		t.Errorf("Ours' change to <a> not applied, got %q", a.Text())
++	}
++	b := result.FindElement("//b")
++	if b == nil {
++		t.Fatal("element <b> not found in merged result")
++	}
++	if b.Text() != "changed-b" {
++		t.Errorf("Theirs' change to <b> not applied, got %q", b.Text())
++	}
++}
++
++func TestDiffPatchApplyRoundtrip(t *testing.T) {
++	// Diff two docs, generate patch, apply patch to base → should equal target.
++	base := NewDocument()
++	base.ReadFromString(`<root><item id="1">old</item><item id="2">keep</item></root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root><item id="1">new</item><item id="2">keep</item></root>`)
++	ops, err := testDiff(t, base, target, testDefaultDiffOptions(t))
++	if err != nil {
++		t.Fatal(err)
++	}
++	patch := testGeneratePatch(t, ops)
++	baseCopy := NewDocument()
++	baseCopy.ReadFromString(`<root><item id="1">old</item><item id="2">keep</item></root>`)
++	if err := testApplyPatch(t, baseCopy, patch); err != nil {
++		t.Fatal(err)
++	}
++	item1 := baseCopy.FindElement("//item[@id='1']")
++	if item1 == nil {
++		// Fallback: find first item
++		item1 = baseCopy.FindElement("//item")
++	}
++	if item1 == nil || item1.Text() != "new" {
++		text := ""
++		if item1 != nil {
++			text = item1.Text()
++		}
++		t.Errorf("Patch apply roundtrip failed, item text=%q, want %q", text, "new")
++	}
++}
++
++func TestDiffIgnoreMultipleAttrs(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root a="1" b="2" c="3"/>`)
++	target := NewDocument()
++	target.ReadFromString(`<root a="X" b="Y" c="Z"/>`)
++	opts := testDefaultDiffOptions(t)
++	opts.IgnoreAttrs = []string{"a", "c"}
++	ops, _ := testDiff(t, base, target, opts)
++	// Only b should produce a diff
++	for _, op := range ops {
++		if op.AttrName == "a" || op.AttrName == "c" {
++			t.Errorf("IgnoreAttrs should suppress attr %q diff", op.AttrName)
++		}
++	}
++	if len(ops) == 0 {
++		t.Error("Expected diff for attr b")
++	}
++}
++
++func TestMerge3WayOursAddsTheirsModifies(t *testing.T) {
++	// Ours adds a new element, theirs modifies existing text. Both should apply.
++	base := NewDocument()
++	base.ReadFromString(`<root><item>original</item></root>`)
++	ours := NewDocument()
++	ours.ReadFromString(`<root><item>original</item><extra>added</extra></root>`)
++	theirs := NewDocument()
++	theirs.ReadFromString(`<root><item>modified</item></root>`)
++	opts := testDefaultMergeOptions(t)
++	result, conflicts, err := testMerge3Way(t, base, ours, theirs, opts)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(conflicts) != 0 {
++		t.Errorf("Expected no conflicts, got %d", len(conflicts))
++	}
++	item := result.FindElement("//item")
++	extra := result.FindElement("//extra")
++	if item == nil || item.Text() != "modified" {
++		t.Errorf("Theirs text modification not applied")
++	}
++	if extra == nil || extra.Text() != "added" {
++		t.Errorf("Ours element addition not applied")
++	}
++}
++
++func TestMerge3WayMetadata(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<config><val>1</val></config>`)
++	ours := NewDocument()
++	ours.ReadFromString(`<config><val>2</val></config>`)
++	theirs := NewDocument()
++	theirs.ReadFromString(`<config><val>3</val></config>`)
++	opts := testDefaultMergeOptions(t)
++	opts.AutoResolve = true
++	result, _, err := testMerge3Way(t, base, ours, theirs, opts)
++	if err != nil {
++		t.Fatalf("Merge3Way error: %v", err)
++	}
++	if testMetadata(t, result) == nil {
++		t.Fatal("Expected Metadata to be populated")
++	}
++	if testMetadata(t, result)["merge.base"] != "config" {
++		t.Errorf("merge.base=%q, want %q", testMetadata(t, result)["merge.base"], "config")
++	}
++	if testMetadata(t, result)["merge.ours"] != "config" {
++		t.Errorf("merge.ours=%q, want %q", testMetadata(t, result)["merge.ours"], "config")
++	}
++	if testMetadata(t, result)["merge.theirs"] != "config" {
++		t.Errorf("merge.theirs=%q, want %q", testMetadata(t, result)["merge.theirs"], "config")
++	}
++}
++
++func TestApplyPatchNewAttributeRoundtrip(t *testing.T) {
++	baseXML := `<root><item>a</item></root>`
++	base := NewDocument()
++	base.ReadFromString(baseXML)
++	target := NewDocument()
++	target.ReadFromString(`<root><item color="blue">a</item></root>`)
++	ops, err := testDiff(t, base, target, testDefaultDiffOptions(t))
++	if err != nil {
++		t.Fatalf("Diff failed: %v", err)
++	}
++	patch := testGeneratePatch(t, ops)
++	doc := NewDocument()
++	doc.ReadFromString(baseXML)
++	if err := testApplyPatch(t, doc, patch); err != nil {
++		t.Fatalf("ApplyPatch failed: %v", err)
++	}
++	item := doc.FindElement("//item")
++	if item == nil {
++		t.Fatal("item element not found after patch")
++	}
++	attr := item.SelectAttr("color")
++	if attr == nil {
++		t.Error("Attribute 'color' was not added by the generated patch")
++	} else if attr.Value != "blue" {
++		t.Errorf("Attribute 'color' = %q, want %q", attr.Value, "blue")
++	}
++}
++
++func TestDiffKeyAttributeNoPairingOnKeyChange(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><item id="1">A</item><item id="2">B</item></root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root><item id="1">A</item><item id="9">B</item></root>`)
++	opts := testDefaultDiffOptions(t)
++	opts.IdentityMode = testIdentityKeyAttribute
++	opts.KeyAttributes = map[string]string{"item": "id"}
++	ops, err := testDiff(t, base, target, opts)
++	if err != nil {
++		t.Fatalf("Diff failed: %v", err)
++	}
++	if len(ops) == 0 {
++		t.Fatal("Expected diff operations for changed key value")
++	}
++	for _, op := range ops {
++		if op.Type == testOpUpdateAttr && op.AttrName == "id" {
++			t.Errorf("IdentityKeyAttribute matches by key value only; got OpUpdateAttr on key 'id' (%v -> %v)", op.OldValue, op.NewValue)
++		}
++	}
++}
++
++func TestDiffContentHashUnmatchedContent(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><i><v>1</v></i></root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root><i><v>2</v></i></root>`)
++	opts := testDefaultDiffOptions(t)
++	opts.IdentityMode = testIdentityContentHash
++	ops, err := testDiff(t, base, target, opts)
++	if err != nil {
++		t.Fatalf("Diff failed: %v", err)
++	}
++	if len(ops) == 0 {
++		t.Fatal("Expected diff operations for changed content")
++	}
++	hasStructural := false
++	for _, op := range ops {
++		if op.Type == testOpAdd || op.Type == testOpRemove {
++			hasStructural = true
++		}
++	}
++	if !hasStructural {
++		t.Error("IdentityContentHash matches by hash; changed content should produce add/remove operations")
++	}
++}
++
++func TestDiffDeepEqualTextAndAttrPresence(t *testing.T) {
++	d1 := NewDocument()
++	d1.ReadFromString(`<root><a>1</a></root>`)
++	d2 := NewDocument()
++	d2.ReadFromString(`<root><a>2</a></root>`)
++	if testElementDeepEqual(t, d1.Root(), d2.Root()) {
++		t.Error("DeepEqual: differing child text should not be equal")
++	}
++	if testElementsDeepEqual(t, d1.Root(), d2.Root()) {
++		t.Error("ElementsDeepEqual: differing child text should not be equal")
++	}
++	d3 := NewDocument()
++	d3.ReadFromString(`<root><a>1</a></root>`)
++	if !testElementDeepEqual(t, d1.Root(), d3.Root()) {
++		t.Error("DeepEqual: identical elements should be equal")
++	}
++	d4 := NewDocument()
++	d4.ReadFromString(`<root><a x="1"/></root>`)
++	d5 := NewDocument()
++	d5.ReadFromString(`<root><a/></root>`)
++	if testElementDeepEqual(t, d4.Root(), d5.Root()) {
++		t.Error("DeepEqual: differing attribute presence should not be equal")
++	}
++}
++
++func TestDiffOpAddNewValueElement(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><a>1</a></root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root><a>1</a><b>2</b></root>`)
++	ops, err := testDiff(t, base, target, testDefaultDiffOptions(t))
++	if err != nil {
++		t.Fatalf("Diff failed: %v", err)
++	}
++	found := false
++	for _, op := range ops {
++		if op.Type == testOpAdd {
++			found = true
++			elem, ok := op.NewValue.(*Element)
++			if !ok {
++				t.Errorf("OpAdd.NewValue should hold *Element, got %T", op.NewValue)
++			} else if elem.Tag != "b" {
++				t.Errorf("OpAdd.NewValue element tag = %q, want %q", elem.Tag, "b")
++			}
++		}
++	}
++	if !found {
++		t.Error("Expected at least one OpAdd operation")
++	}
++}
++
++func TestApplyPatchAttributeReplaceRoundtrip(t *testing.T) {
++	base := NewDocument()
++	base.ReadFromString(`<root><a n="old">x</a></root>`)
++	target := NewDocument()
++	target.ReadFromString(`<root><a n="new">x</a></root>`)
++	ops, err := testDiff(t, base, target, testDefaultDiffOptions(t))
++	if err != nil {
++		t.Fatalf("Diff failed: %v", err)
++	}
++	if len(ops) == 0 {
++		t.Fatal("Expected diff operations for attribute change")
++	}
++	patch := testGeneratePatch(t, ops)
++	doc := NewDocument()
++	doc.ReadFromString(`<root><a n="old">x</a></root>`)
++	if err := testApplyPatch(t, doc, patch); err != nil {
++		t.Fatalf("ApplyPatch failed: %v", err)
++	}
++	a := doc.FindElement("//a")
++	if a == nil {
++		t.Fatal("element <a> not found after patch")
++	}
++	attr := a.SelectAttr("n")
++	if attr == nil {
++		t.Fatal("attribute 'n' missing after patch")
++	}
++	if attr.Value != "new" {
++		t.Errorf("attribute 'n' = %q, want %q", attr.Value, "new")
++	}
++}
++
++func TestDiffPatchRepeatedSiblingsRoundtrip(t *testing.T) {
++	baseXML := `<root><item id="a">A</item><item id="b">B</item><item id="c">C</item></root>`
++	targetXML := `<root><item id="a">A</item><item id="b">B2</item><item id="d">D</item></root>`
++	base, target := NewDocument(), NewDocument()
++	if err := base.ReadFromString(baseXML); err != nil {
++		t.Fatal(err)
++	}
++	if err := target.ReadFromString(targetXML); err != nil {
++		t.Fatal(err)
++	}
++	opts := testDefaultDiffOptions(t)
++	opts.IdentityMode = testIdentityKeyAttribute
++	opts.KeyAttributes = map[string]string{"item": "id"}
++	ops, err := testDiff(t, base, target, opts)
++	if err != nil {
++		t.Fatal(err)
++	}
++	applied := NewDocument()
++	if err := applied.ReadFromString(baseXML); err != nil {
++		t.Fatal(err)
++	}
++	if err := testApplyPatch(t, applied, testGeneratePatch(t, ops)); err != nil {
++		t.Fatal(err)
++	}
++	root := applied.Root()
++	if root == nil || root.Tag != "root" || root.Text() != "" || len(root.Attr) != 0 {
++		t.Fatalf("Expected a root with no attributes or text, got %+v", root)
++	}
++	items := root.ChildElements()
++	want := target.Root().ChildElements()
++	if len(items) != len(want) {
++		t.Fatalf("Expected %d children, got %d", len(want), len(items))
++	}
++	for i, child := range items {
++		if child.Tag != want[i].Tag || child.Space != want[i].Space || len(child.Attr) != 1 ||
++			child.SelectAttrValue("id", "") != want[i].SelectAttrValue("id", "") ||
++			child.Text() != want[i].Text() || len(child.ChildElements()) != 0 {
++			got, _ := applied.WriteToString()
++			t.Fatalf("Patched tree = %s, want %s", got, targetXML)
++		}
++	}
++}
+diff --git b/test.sh b/test.sh
+new file mode 100755
+index 0000000..3fb479f
+--- /dev/null
++++ b/test.sh
+@@ -0,0 +1,10 @@
++#!/bin/bash
++set -e
++case "$1" in
++  base) go test -v -run "^TestDocument$|^TestSelect|^TestFind|^TestPath$|^TestAbsolutePath$" ;;
++  new)
++    # Remove agent-created test files that may conflict with hidden test harness
++    find . -maxdepth 1 -name '*_test.go' ! -name 'etree_test.go' ! -name 'diff_test.go' ! -name 'diff_contract*_test.go' -delete 2>/dev/null || true
++    go test -v -tags diff -run "^TestOpType|^TestDiff|^TestApplyPatch|^TestMerge|^TestElementsDeepEqual$|^TestElementDeepEqualNamespace$|^TestConflict|^TestReverse|^TestDiffSummary|^TestGenerate" ;;
++  *) echo "Usage: ./test.sh {base|new}"; exit 1 ;;
++esac
+diff --git a/diff_contract_test.go b/diff_contract_test.go
+new file mode 100644
+--- /dev/null
++++ b/diff_contract_test.go
+@@ -0,0 +1,204 @@
++//go:build diff
++
++package etree
++
++import "testing"
++
++var bindDiff func(a, b *Document, options testDiffOptions) ([]testDiffOperation, error)
++
++func testDiff(t *testing.T, a, b *Document, options testDiffOptions) ([]testDiffOperation, error) {
++    t.Helper()
++    if bindDiff == nil {
++        t.Fatal("required XML diff API unavailable: Diff")
++        return nil, nil
++    }
++    return bindDiff(a, b, options)
++}
++
++var bindDefaultDiffOptions func() testDiffOptions
++
++func testDefaultDiffOptions(t *testing.T) testDiffOptions {
++    t.Helper()
++    if bindDefaultDiffOptions == nil {
++        t.Fatal("required XML diff API unavailable: DefaultDiffOptions")
++        return testDiffOptions{}
++    }
++    return bindDefaultDiffOptions()
++}
++
++var bindApplyPatch func(doc, patch *Document) error
++
++func testApplyPatch(t *testing.T, doc, patch *Document) error {
++    t.Helper()
++    if bindApplyPatch == nil {
++        t.Fatal("required XML diff API unavailable: ApplyPatch")
++        return nil
++    }
++    return bindApplyPatch(doc, patch)
++}
++
++var bindGeneratePatch func(ops []testDiffOperation) *Document
++
++func testGeneratePatch(t *testing.T, ops []testDiffOperation) *Document {
++    t.Helper()
++    if bindGeneratePatch == nil {
++        t.Fatal("required XML diff API unavailable: GeneratePatch")
++        return nil
++    }
++    return bindGeneratePatch(ops)
++}
++
++var bindReversePatch func(patch *Document) (*Document, error)
++
++func testReversePatch(t *testing.T, patch *Document) (*Document, error) {
++    t.Helper()
++    if bindReversePatch == nil {
++        t.Fatal("required XML diff API unavailable: ReversePatch")
++        return nil, nil
++    }
++    return bindReversePatch(patch)
++}
++
++var bindElementsDeepEqual func(a, b *Element) bool
++
++func testElementsDeepEqual(t *testing.T, a, b *Element) bool {
++    t.Helper()
++    if bindElementsDeepEqual == nil {
++        t.Fatal("required XML diff API unavailable: ElementsDeepEqual")
++        return false
++    }
++    return bindElementsDeepEqual(a, b)
++}
++
++var bindMerge3Way func(base, ours, theirs *Document, options testMergeOptions) (*Document, []testMergeConflict, error)
++
++func testMerge3Way(t *testing.T, base, ours, theirs *Document, options testMergeOptions) (*Document, []testMergeConflict, error) {
++    t.Helper()
++    if bindMerge3Way == nil {
++        t.Fatal("required XML diff API unavailable: Merge3Way")
++        return nil, nil, nil
++    }
++    return bindMerge3Way(base, ours, theirs, options)
++}
++
++var bindDefaultMergeOptions func() testMergeOptions
++
++func testDefaultMergeOptions(t *testing.T) testMergeOptions {
++    t.Helper()
++    if bindDefaultMergeOptions == nil {
++        t.Fatal("required XML diff API unavailable: DefaultMergeOptions")
++        return testMergeOptions{}
++    }
++    return bindDefaultMergeOptions()
++}
++
++var bindNewDiffSummary func(ops []testDiffOperation) testSummary
++
++func testNewDiffSummary(t *testing.T, ops []testDiffOperation) testSummary {
++    t.Helper()
++    if bindNewDiffSummary == nil {
++        t.Fatal("required XML diff API unavailable: NewDiffSummary")
++        return nil
++    }
++    return bindNewDiffSummary(ops)
++}
++
++var bindDocumentDiff func(a, b *Document, options testDiffOptions) ([]testDiffOperation, error)
++
++func testDocumentDiff(t *testing.T, a, b *Document, options testDiffOptions) ([]testDiffOperation, error) {
++    t.Helper()
++    if bindDocumentDiff == nil {
++        t.Fatal("required XML diff API unavailable: DocumentDiff")
++        return nil, nil
++    }
++    return bindDocumentDiff(a, b, options)
++}
++
++var bindDocumentPatch func(doc, patch *Document) error
++
++func testDocumentPatch(t *testing.T, doc, patch *Document) error {
++    t.Helper()
++    if bindDocumentPatch == nil {
++        t.Fatal("required XML diff API unavailable: DocumentPatch")
++        return nil
++    }
++    return bindDocumentPatch(doc, patch)
++}
++
++var bindDocumentMerge func(base, ours, theirs *Document, options testMergeOptions) (*Document, []testMergeConflict, error)
++
++func testDocumentMerge(t *testing.T, base, ours, theirs *Document, options testMergeOptions) (*Document, []testMergeConflict, error) {
++    t.Helper()
++    if bindDocumentMerge == nil {
++        t.Fatal("required XML diff API unavailable: DocumentMerge")
++        return nil, nil, nil
++    }
++    return bindDocumentMerge(base, ours, theirs, options)
++}
++
++var bindElementDeepEqual func(a, b *Element) bool
++
++func testElementDeepEqual(t *testing.T, a, b *Element) bool {
++    t.Helper()
++    if bindElementDeepEqual == nil {
++        t.Fatal("required XML diff API unavailable: ElementDeepEqual")
++        return false
++    }
++    return bindElementDeepEqual(a, b)
++}
++
++var bindOpString func(op testOpType) string
++
++func testOpString(t *testing.T, op testOpType) string {
++    t.Helper()
++    if bindOpString == nil {
++        t.Fatal("required XML diff API unavailable: OpString")
++        return ""
++    }
++    return bindOpString(op)
++}
++
++var bindOperationString func(op testDiffOperation) string
++
++func testOperationString(t *testing.T, op testDiffOperation) string {
++    t.Helper()
++    if bindOperationString == nil {
++        t.Fatal("required XML diff API unavailable: OperationString")
++        return ""
++    }
++    return bindOperationString(op)
++}
++
++var bindConflictString func(kind testConflictType) string
++
++func testConflictString(t *testing.T, kind testConflictType) string {
++    t.Helper()
++    if bindConflictString == nil {
++        t.Fatal("required XML diff API unavailable: ConflictString")
++        return ""
++    }
++    return bindConflictString(kind)
++}
++
++var bindResolve func(conflict *testMergeConflict, how testResolution, value interface{}) 
++
++func testResolve(t *testing.T, conflict *testMergeConflict, how testResolution, value interface{})  {
++    t.Helper()
++    if bindResolve == nil {
++        t.Fatal("required XML diff API unavailable: Resolve")
++        return 
++    }
++    bindResolve(conflict, how, value)
++}
++
++var bindMetadata func(doc *Document) map[string]string
++
++func testMetadata(t *testing.T, doc *Document) map[string]string {
++    t.Helper()
++    if bindMetadata == nil {
++        t.Fatal("required XML diff API unavailable: Metadata")
++        return nil
++    }
++    return bindMetadata(doc)
++}
++
+diff --git a/diff_contract_native_test.go b/diff_contract_native_test.go
+new file mode 100644
+--- /dev/null
++++ b/diff_contract_native_test.go
+@@ -0,0 +1,60 @@
++//go:build diff && !etree_legacy_contract
++
++package etree
++
++type testOpType = OpType
++type testDiffOptions = DiffOptions
++type testDiffOperation = DiffOperation
++type testSummary = *DiffSummary
++type testConflictType = ConflictType
++type testResolution = Resolution
++type testMergeConflict = MergeConflict
++type testMergeOptions = MergeOptions
++
++const (
++    testOpAdd = OpAdd
++    testOpRemove = OpRemove
++    testOpReplace = OpReplace
++    testOpMove = OpMove
++    testOpUpdateAttr = OpUpdateAttr
++    testOpUpdateText = OpUpdateText
++)
++
++const (
++    testIdentityPosition = IdentityPosition
++    testIdentityKeyAttribute = IdentityKeyAttribute
++    testIdentityContentHash = IdentityContentHash
++)
++
++const (
++    testConflictBothModified = ConflictBothModified
++    testConflictModifyDelete = ConflictModifyDelete
++    testConflictStructural = ConflictStructural
++)
++
++const (
++    testResolutionOurs = ResolutionOurs
++    testResolutionTheirs = ResolutionTheirs
++    testResolutionCustom = ResolutionCustom
++)
++
++func init() {
++    bindDiff = Diff
++    bindDefaultDiffOptions = DefaultDiffOptions
++    bindApplyPatch = ApplyPatch
++    bindGeneratePatch = GeneratePatch
++    bindReversePatch = ReversePatch
++    bindElementsDeepEqual = ElementsDeepEqual
++    bindMerge3Way = Merge3Way
++    bindDefaultMergeOptions = DefaultMergeOptions
++    bindNewDiffSummary = NewDiffSummary
++    bindDocumentDiff = (*Document).Diff
++    bindDocumentPatch = (*Document).Patch
++    bindDocumentMerge = (*Document).Merge3Way
++    bindElementDeepEqual = (*Element).DeepEqual
++    bindOpString = OpType.String
++    bindOperationString = DiffOperation.String
++    bindConflictString = ConflictType.String
++    bindResolve = (*MergeConflict).Resolve
++    bindMetadata = func(doc *Document) map[string]string { return doc.Metadata }
++}
+diff --git a/diff_contract_legacy_test.go b/diff_contract_legacy_test.go
+new file mode 100644
+--- /dev/null
++++ b/diff_contract_legacy_test.go
+@@ -0,0 +1,77 @@
++//go:build diff && etree_legacy_contract
++
++package etree
++
++type testSummary interface {
++    Additions() int
++    Removals() int
++    Modifications() int
++    Moves() int
++    Total() int
++    HasChanges() bool
++    String() string
++}
++
++type testOpType int
++type testIdentityMode int
++type testDiffOptions struct {
++    IdentityMode testIdentityMode
++    KeyAttributes map[string]string
++    IgnoreAttrs []string
++    IgnoreOrder bool
++    IgnoreWhitespace bool
++}
++type testDiffOperation struct {
++    Type testOpType
++    Path string
++    OldValue interface{}
++    NewValue interface{}
++    AttrName string
++    OldPath string
++    NewPath string
++}
++type testConflictType int
++type testResolution int
++type testMergeConflict struct {
++    Path string
++    BaseValue interface{}
++    OursValue interface{}
++    TheirsValue interface{}
++    Type testConflictType
++    Resolved bool
++    Resolution interface{}
++}
++type testMergeOptions struct {
++    DiffOptions testDiffOptions
++    DefaultResolution testResolution
++    AutoResolve bool
++    PreferNewer bool
++}
++
++const (
++    testOpAdd testOpType = iota
++    testOpRemove
++    testOpReplace
++    testOpMove
++    testOpUpdateAttr
++    testOpUpdateText
++)
++
++const (
++    testIdentityPosition testIdentityMode = iota
++    testIdentityKeyAttribute
++    testIdentityContentHash
++)
++
++const (
++    testConflictBothModified testConflictType = iota
++    testConflictModifyDelete
++    testConflictStructural
++)
++
++const (
++    testResolutionOurs testResolution = iota
++    testResolutionTheirs
++    testResolutionBase
++    testResolutionCustom
++)

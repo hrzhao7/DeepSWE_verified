@@ -1,0 +1,5 @@
+[
+  "src/schema/conditionalRequirements.test.ts",
+  "test.sh",
+  "vitest.new.config.ts"
+]

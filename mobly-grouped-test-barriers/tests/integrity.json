@@ -1,0 +1,12 @@
+{
+  "candidate_test_paths": [
+    "tests/mobly/*_test.py"
+  ],
+  "feature_reports": [
+    "new.xml"
+  ],
+  "required_phases": [
+    "base",
+    "new"
+  ]
+}

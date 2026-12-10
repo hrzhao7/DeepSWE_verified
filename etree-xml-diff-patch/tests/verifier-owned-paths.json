@@ -1,0 +1,7 @@
+[
+  "diff_contract_legacy_test.go",
+  "diff_contract_native_test.go",
+  "diff_contract_test.go",
+  "diff_test.go",
+  "test.sh"
+]

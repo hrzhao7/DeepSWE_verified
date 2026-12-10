@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/functional/test_incremental_cli.py"
+]

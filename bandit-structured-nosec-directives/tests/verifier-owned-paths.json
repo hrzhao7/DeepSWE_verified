@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/unit/core/test_nosec_directives.py"
+]

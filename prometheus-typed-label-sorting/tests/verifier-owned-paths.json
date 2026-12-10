@@ -1,0 +1,4 @@
+[
+  "promql/sort_by_label_multitype_test.go",
+  "test.sh"
+]

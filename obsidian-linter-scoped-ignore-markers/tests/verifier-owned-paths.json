@@ -1,0 +1,6 @@
+[
+  "__tests__/get-all-custom-ignore-sections-in-text.test.ts",
+  "__tests__/scoped-ignore-additions.test.ts",
+  "__tests__/scoped-ignore.test.ts",
+  "test.sh"
+]

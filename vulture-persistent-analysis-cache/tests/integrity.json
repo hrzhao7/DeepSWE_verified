@@ -1,0 +1,16 @@
+{
+  "test_id_aliases": {
+    "tests.test_config.test_incompatible_option_type[config-pyproject.toml]": "tests.test_config.test_incompatible_option_type[config]",
+    "tests.test_config.test_incompatible_option_type[exclude-value3]": "tests.test_config.test_incompatible_option_type[exclude]",
+    "tests.test_config.test_incompatible_option_type[ignore_decorators-value4]": "tests.test_config.test_incompatible_option_type[ignore_decorators]",
+    "tests.test_config.test_incompatible_option_type[ignore_names-value5]": "tests.test_config.test_incompatible_option_type[ignore_names]",
+    "tests.test_config.test_incompatible_option_type[make_whitelist-False]": "tests.test_config.test_incompatible_option_type[make_whitelist]",
+    "tests.test_config.test_incompatible_option_type[min_confidence-0]": "tests.test_config.test_incompatible_option_type[min_confidence]",
+    "tests.test_config.test_incompatible_option_type[paths-value2]": "tests.test_config.test_incompatible_option_type[paths]",
+    "tests.test_config.test_incompatible_option_type[sort_by_size-False]": "tests.test_config.test_incompatible_option_type[sort_by_size]",
+    "tests.test_config.test_incompatible_option_type[verbose-False]": "tests.test_config.test_incompatible_option_type[verbose]"
+  },
+  "feature_reports": [
+    "new.xml"
+  ]
+}

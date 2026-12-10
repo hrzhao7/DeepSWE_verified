@@ -1,0 +1,5 @@
+[
+  "test.sh",
+  "tests/test_log.py",
+  "tests/test_rich_log_follow_state.py"
+]

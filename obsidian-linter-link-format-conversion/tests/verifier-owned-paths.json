@@ -1,0 +1,6 @@
+[
+  "__tests__/common.ts",
+  "__tests__/link-style-cases.test.ts",
+  "__tests__/link-style.test.ts",
+  "test.sh"
+]

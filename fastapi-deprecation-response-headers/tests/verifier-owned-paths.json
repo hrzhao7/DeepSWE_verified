@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/test_deprecation_sunset_headers.py"
+]

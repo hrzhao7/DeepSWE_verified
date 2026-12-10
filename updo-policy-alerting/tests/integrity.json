@@ -1,0 +1,11 @@
+{
+  "feature_reports": [
+    "new-ctrf.json"
+  ],
+  "candidate_test_paths": [
+    "alerts/*_test.go",
+    "config/*_test.go",
+    "notifications/*_test.go",
+    "simple/*_test.go"
+  ]
+}

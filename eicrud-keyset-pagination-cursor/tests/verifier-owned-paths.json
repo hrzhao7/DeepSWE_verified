@@ -1,0 +1,5 @@
+[
+  "test.sh",
+  "test/core/core.cursor-keyset.spec.ts",
+  "test/core/core.cursor-pagination.spec.ts"
+]

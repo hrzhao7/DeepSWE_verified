@@ -1,0 +1,35 @@
+{
+  "fail_to_pass": [
+    "github.com/go-critic/go-critic/checkers.TestCheckers/brokenDocLink",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/brokenDocLink/debug",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/brokenDocLink/sanity"
+  ],
+  "pass_to_pass": [
+    "github.com/go-critic/go-critic/checkers.TestCheckers",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/builtinShadow",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/builtinShadow/debug",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/builtinShadow/sanity",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/builtinShadowDecl",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/builtinShadowDecl/debug",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/builtinShadowDecl/sanity",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/commentFormatting",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/commentFormatting/debug",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/commentFormatting/sanity",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/deprecatedComment",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/deprecatedComment/debug",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/deprecatedComment/sanity",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/importShadow",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/importShadow/debug",
+    "github.com/go-critic/go-critic/checkers.TestCheckers/importShadow/sanity"
+  ],
+  "required_additions": [
+    "github.com/go-critic/go-critic/checkers.TestCheckersBrokenDocLinkCases",
+    "github.com/go-critic/go-critic/checkers.TestCheckersBrokenDocLinkCases/brokenDocLink/builtin_qualified_ref",
+    "github.com/go-critic/go-critic/checkers.TestCheckersBrokenDocLinkCases/brokenDocLink/doc_list_link",
+    "github.com/go-critic/go-critic/checkers.TestCheckersBrokenDocLinkCases/brokenDocLink/dot_import_member",
+    "github.com/go-critic/go-critic/checkers.TestCheckersBrokenDocLinkCases/brokenDocLink/field_doc_broken_link",
+    "github.com/go-critic/go-critic/checkers.TestCheckersBrokenDocLinkCases/brokenDocLink/grouped_decl_spec_pos",
+    "github.com/go-critic/go-critic/checkers.TestCheckersBrokenDocLinkCases/brokenDocLink/renamed_import_member_broken",
+    "github.com/go-critic/go-critic/checkers.TestCheckersBrokenDocLinkCases/brokenDocLink/renamed_import_member_valid"
+  ]
+}

@@ -1,0 +1,7 @@
+[
+  "batch_durable_test.go",
+  "durability_legacy_contract_test.go",
+  "durability_native_contract_test.go",
+  "durability_run_contract_test.go",
+  "test.sh"
+]

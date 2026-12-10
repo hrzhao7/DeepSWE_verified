@@ -1,0 +1,6 @@
+[metadata]
+task_uuid = "2e8ef1e5-7d19-5289-8384-e84523910bee"
+base_commit = "010c4bdb4b8758844fd44eacf38e42b22eba8aea"
+repository_root = "/app"
+[environment]
+docker_image = "public.ecr.aws/d3j8x8q7/swe-bench-202605@sha256:ada56382a90fbe2dd01bde0f685a1bbd0ceac556f7b802199e60dbbca6e76387"

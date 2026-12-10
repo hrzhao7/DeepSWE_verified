@@ -1,0 +1,12 @@
+{
+  "feature_reports": [
+    "new.xml"
+  ],
+  "candidate_test_paths": [
+    "conftest.py",
+    "*/conftest.py",
+    "pytest.ini",
+    "sitecustomize.py",
+    "*/sitecustomize.py"
+  ]
+}

@@ -1,0 +1,7 @@
+[
+  "experimental/snapshot/coordinator_test.go",
+  "experimental/snapshot/snapshot_legacy_contract_test.go",
+  "experimental/snapshot/snapshot_native_contract_test.go",
+  "experimental/snapshot/snapshot_run_contract_test.go",
+  "test.sh"
+]

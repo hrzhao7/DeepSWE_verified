@@ -1,0 +1,13 @@
+{
+  "fail_to_pass": [
+    "helm.sh/helm/v4/pkg/cmd.TestDeterministicRenderOrdering",
+    "helm.sh/helm/v4/pkg/cmd.TestDeterministicRenderOrdering/deterministic_ordering_in_get_manifest",
+    "helm.sh/helm/v4/pkg/cmd.TestDeterministicRenderOrdering/deterministic_ordering_in_install_dry-run",
+    "helm.sh/helm/v4/pkg/cmd.TestDeterministicRenderOrdering/deterministic_ordering_in_template",
+    "helm.sh/helm/v4/pkg/cmd.TestDeterministicRenderOrdering/deterministic_ordering_in_upgrade_dry-run"
+  ],
+  "pass_to_pass": [
+    "helm.sh/helm/v4/pkg/cmd.TestDeterministicRenderOrdering/deterministic_ordering_with_nested_paths",
+    "helm.sh/helm/v4/pkg/engine.TestFuncs"
+  ]
+}

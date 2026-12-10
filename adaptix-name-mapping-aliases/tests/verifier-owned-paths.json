@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/integration/morphing/test_aliases.py"
+]

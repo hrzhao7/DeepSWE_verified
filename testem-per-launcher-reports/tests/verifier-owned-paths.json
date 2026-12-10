@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/utils/per_launcher_reporter_tests.js"
+]

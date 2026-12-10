@@ -1,0 +1,6 @@
+[
+  "cmd/eval_partial_template_string_test.go",
+  "test.sh",
+  "v1/rego/partial_template_string_interpolation_test.go",
+  "v1/rego/partial_template_string_reconstruction_test.go"
+]

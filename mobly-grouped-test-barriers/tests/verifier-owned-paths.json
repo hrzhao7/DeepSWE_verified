@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/mobly/execution_phases_test.py"
+]

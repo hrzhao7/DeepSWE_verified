@@ -1,0 +1,20 @@
+[
+  "graph_cli_test.go",
+  "graph_test.go",
+  "test.sh",
+  "testdata/graph/aliases/Taskfile.yml",
+  "testdata/graph/cmd_calls/Taskfile.yml",
+  "testdata/graph/cycle/Taskfile.yml",
+  "testdata/graph/default_task/Taskfile.yml",
+  "testdata/graph/diamond/Taskfile.yml",
+  "testdata/graph/for_deps/Taskfile.yml",
+  "testdata/graph/mixed/Taskfile.yml",
+  "testdata/graph/namespaced/Taskfile.yml",
+  "testdata/graph/namespaced/utils/Taskfile.yml",
+  "testdata/graph/no_deps/Taskfile.yml",
+  "testdata/graph/reverse/Taskfile.yml",
+  "testdata/graph/simple/Taskfile.yml",
+  "testdata/graph/status/Taskfile.yml",
+  "testdata/graph/vars_edge/Taskfile.yml",
+  "testdata/graph/wildcard/Taskfile.yml"
+]

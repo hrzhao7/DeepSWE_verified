@@ -1,0 +1,5 @@
+[
+  "test.sh",
+  "tests/conftest.py",
+  "tests/test_multipart_response.py"
+]

@@ -1,0 +1,6 @@
+[
+  "core/default_arguments_test.go",
+  "core/testdata/default_args.ank",
+  "test.sh",
+  "vm/default_arguments_test.go"
+]

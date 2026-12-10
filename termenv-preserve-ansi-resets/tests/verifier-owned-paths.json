@@ -1,0 +1,11 @@
+[
+  "_mars/contract_helpers_test.go",
+  "_mars/contract_native_test.go",
+  "_mars/preserve_resets_matrix_test.go",
+  "_mars/preserve_resets_test.go",
+  "ansi_new/contract_helpers_test.go",
+  "ansi_new/contract_native_test.go",
+  "ansi_new/parser_test.go",
+  "ansi_new/truncate_test.go",
+  "test.sh"
+]

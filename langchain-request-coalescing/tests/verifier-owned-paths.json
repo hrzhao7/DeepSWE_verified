@@ -1,0 +1,4 @@
+[
+  "libs/core/tests/unit_tests/runnables/test_coalesce.py",
+  "test.sh"
+]

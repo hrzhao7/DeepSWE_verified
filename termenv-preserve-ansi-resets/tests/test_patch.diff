@@ -1,0 +1,1063 @@
+diff --git b/_mars/preserve_resets_matrix_test.go b/_mars/preserve_resets_matrix_test.go
+new file mode 100644
+index 0000000..edafbc3
+--- /dev/null
++++ b/_mars/preserve_resets_matrix_test.go
+@@ -0,0 +1,101 @@
++package mars
++
++import (
++	"bytes"
++	"io"
++	"strings"
++	"testing"
++	"text/template"
++
++	"github.com/muesli/termenv"
++)
++
++// TestMarsOutputTruncate_PreserveResetsFromBothSources covers the both-true
++// branch of the Output.Truncate OR clause: preserve-resets must stay enabled
++// when the Output default AND opts.PreserveResets are both true.
++func TestMarsOutputTruncate_PreserveResetsFromBothSources(t *testing.T) {
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	boldOpen := termenv.CSI + "1m"
++	input := boldOpen + "a" + resetSeq + "bcd"
++
++	o := termenv.NewOutput(io.Discard,
++		termenv.WithProfile(termenv.ANSI),
++		contractWithPreserveResets(t, true))
++	got := contractOutputTruncate(t, o, input, 3, truncateOptions{PreserveResets: true})
++
++	if strings.Count(got, boldOpen) != 2 {
++		t.Fatalf("expected enclosing style to be re-opened after the reset even when both the output default and opts.PreserveResets are true, got %q", got)
++	}
++	if !strings.Contains(got, resetSeq+boldOpen) {
++		t.Fatalf("expected reset followed by style re-open, got %q", got)
++	}
++	if !strings.HasSuffix(got, resetSeq) {
++		t.Fatalf("expected final reset, got %q", got)
++	}
++	if s := contractStripANSI(t, got); s != "abc" {
++		t.Fatalf("expected visible text 'abc', got %q", s)
++	}
++}
++
++// TestMarsOutputTruncate_NoPreserveResetsWhenBothSourcesOff covers the
++// both-false branch of the Output.Truncate OR clause: with the Output default
++// and opts.PreserveResets both false, resets must not be preserved.
++func TestMarsOutputTruncate_NoPreserveResetsWhenBothSourcesOff(t *testing.T) {
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	boldOpen := termenv.CSI + "1m"
++	input := boldOpen + "a" + resetSeq + "bcd"
++
++	o := termenv.NewOutput(io.Discard,
++		termenv.WithProfile(termenv.ANSI),
++		contractWithPreserveResets(t, false))
++	got := contractOutputTruncate(t, o, input, 3, truncateOptions{})
++
++	if strings.Count(got, boldOpen) != 1 {
++		t.Fatalf("expected no style re-open when neither the output default nor opts.PreserveResets enable preserve-resets, got %q", got)
++	}
++	if strings.Contains(got, resetSeq+boldOpen) {
++		t.Fatalf("expected resets not to be preserved, got %q", got)
++	}
++	if s := contractStripANSI(t, got); s != "abc" {
++		t.Fatalf("expected visible text 'abc', got %q", s)
++	}
++}
++
++// TestMarsTemplateTruncateLowercase_PreservesResetsFromOutputDefault covers
++// the propagation of the Output's preserve-resets default into the lowercase
++// truncate template helper, which is only exercised on outputs without the
++// default set elsewhere.
++func TestMarsTemplateTruncateLowercase_PreservesResetsFromOutputDefault(t *testing.T) {
++	out := termenv.NewOutput(io.Discard,
++		termenv.WithProfile(termenv.ANSI),
++		contractWithPreserveResets(t, true))
++	f := out.TemplateFuncs()
++
++	tpl, err := template.New("t").Funcs(f).Parse(`{{ truncate 3 . }}`)
++	if err != nil {
++		t.Fatalf("parse: %v", err)
++	}
++
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	boldOpen := termenv.CSI + "1m"
++	in := boldOpen + "a" + resetSeq + "bcd"
++
++	var buf bytes.Buffer
++	if err := tpl.Execute(&buf, in); err != nil {
++		t.Fatalf("execute: %v", err)
++	}
++	got := buf.String()
++
++	if strings.Count(got, boldOpen) != 2 {
++		t.Fatalf("expected template truncate helper to inherit the output's preserve-resets default, got %q", got)
++	}
++	if !strings.Contains(got, resetSeq+boldOpen) {
++		t.Fatalf("expected reset followed by style re-open, got %q", got)
++	}
++	if !strings.HasSuffix(got, resetSeq) {
++		t.Fatalf("expected final reset, got %q", got)
++	}
++	if s := contractStripANSI(t, got); s != "abc" {
++		t.Fatalf("expected visible text 'abc', got %q", s)
++	}
++}
+diff --git a/_mars/preserve_resets_test.go b/_mars/preserve_resets_test.go
+new file mode 100644
+index 0000000..a9cc7b7
+--- /dev/null
++++ b/_mars/preserve_resets_test.go
+@@ -0,0 +1,382 @@
++package mars
++
++import (
++	"bytes"
++	"io"
++	"strings"
++	"testing"
++	"text/template"
++
++	"github.com/muesli/termenv"
++)
++
++func assertNoSplitControlSequences(t *testing.T, s string) {
++	t.Helper()
++	for i := 0; i < len(s); i++ {
++		if s[i] != '\x1b' {
++			continue
++		}
++		if i+1 >= len(s) {
++			t.Fatalf("found trailing ESC at end of string: %q", s)
++		}
++		switch s[i+1] {
++		case '[':
++			ok := false
++			for j := i + 2; j < len(s); j++ {
++				b := s[j]
++				if b >= '@' && b <= '~' {
++					ok = true
++					i = j
++					break
++				}
++			}
++			if !ok {
++				t.Fatalf("found partial CSI sequence: %q", s)
++			}
++		case ']':
++			ok := false
++			for j := i + 2; j < len(s); j++ {
++				switch s[j] {
++				case '\a':
++					ok = true
++					i = j
++					break
++				case '\x1b':
++					if j+1 < len(s) && s[j+1] == '\\' {
++						ok = true
++						i = j + 1
++						break
++					}
++				}
++				if ok {
++					break
++				}
++			}
++			if !ok {
++				t.Fatalf("found partial OSC sequence: %q", s)
++			}
++		default:
++			// Not a CSI/OSC we care about.
++		}
++	}
++}
++
++func assertTailStyled(t *testing.T, out, sgrOpen, tail, resetSeq string) {
++	t.Helper()
++	idxTail := strings.Index(out, tail)
++	if idxTail < 0 {
++		t.Fatalf("expected tail %q in output %q", tail, out)
++	}
++	idxOpen := strings.LastIndex(out[:idxTail], sgrOpen)
++	if idxOpen < 0 {
++		t.Fatalf("expected SGR open %q before tail in %q", sgrOpen, out)
++	}
++	if strings.Contains(out[idxOpen:idxTail], resetSeq) {
++		t.Fatalf("expected tail to inherit active style; found reset between open and tail: %q", out)
++	}
++}
++
++func TestMarsPreserveResets_ReappliesAfterReset(t *testing.T) {
++	styled := contractPreserveResets(t, termenv.String("").Foreground(termenv.ANSI.Color("2")))
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	startSeq := strings.TrimSuffix(styled.Styled(""), resetSeq)
++	resetShortSeq := termenv.CSI + "m"
++	nonResetSeq := termenv.CSI + "1m"
++
++	in := "a" + resetSeq + "b"
++	out := styled.Styled(in)
++	want := startSeq + "a" + resetSeq + startSeq + "b" + resetSeq
++	if out != want {
++		t.Fatalf("unexpected output:\nwant: %q\n got: %q", want, out)
++	}
++
++	inShort := "a" + resetShortSeq + "b"
++	outShort := styled.Styled(inShort)
++	wantShort := startSeq + "a" + resetShortSeq + startSeq + "b" + resetSeq
++	if outShort != wantShort {
++		t.Fatalf("unexpected output for short reset:\nwant: %q\n got: %q", wantShort, outShort)
++	}
++
++	inNonReset := "a" + nonResetSeq + "b"
++	outNonReset := styled.Styled(inNonReset)
++	wantNonReset := startSeq + inNonReset + resetSeq
++	if outNonReset != wantNonReset {
++		t.Fatalf("unexpected output for non-reset sequence:\nwant: %q\n got: %q", wantNonReset, outNonReset)
++	}
++}
++
++func TestMarsPreserveResets_AsciiIsNoop(t *testing.T) {
++	styled := contractPreserveResets(t, termenv.Ascii.String("x").Bold())
++	in := "a" + termenv.CSI + termenv.ResetSeq + "m" + "b"
++	out := styled.Styled(in)
++	if out != in {
++		t.Fatalf("expected ascii profile to be noop")
++	}
++}
++
++func TestMarsPreserveResets_OutputOptionAffectsOutputString(t *testing.T) {
++	out := termenv.NewOutput(io.Discard, termenv.WithProfile(termenv.ANSI), contractWithPreserveResets(t, true))
++	styled := out.String("").Foreground(termenv.ANSI.Color("2"))
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	startSeq := strings.TrimSuffix(styled.Styled(""), resetSeq)
++
++	in := "a" + resetSeq + "b"
++	outStr := styled.Styled(in)
++	want := startSeq + "a" + resetSeq + startSeq + "b" + resetSeq
++	if outStr != want {
++		t.Fatalf("unexpected output:\nwant: %q\n got: %q", want, outStr)
++	}
++}
++
++func TestMarsPreserveResets_DefaultBehaviorUnchanged(t *testing.T) {
++	styled := termenv.String("").Foreground(termenv.ANSI.Color("2"))
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	startSeq := strings.TrimSuffix(styled.Styled(""), resetSeq)
++
++	in := "a" + resetSeq + "b"
++	out := styled.Styled(in)
++	want := startSeq + in + resetSeq
++	if out != want {
++		t.Fatalf("unexpected output:\nwant: %q\n got: %q", want, out)
++	}
++}
++
++func TestMarsStripANSI_RemovesCSIAndOSC(t *testing.T) {
++	open := termenv.OSC + "8;;https://example.com" + termenv.ST
++	close := termenv.OSC + "8;;" + termenv.ST
++	in := open + termenv.CSI + "1m" + "hello" + termenv.CSI + termenv.ResetSeq + "m" + close
++	out := contractStripANSI(t, in)
++	if out != "hello" {
++		t.Fatalf("unexpected output:\nwant: %q\n got: %q", "hello", out)
++	}
++}
++
++func TestMarsANSIWidth_IgnoresEscapeSequences(t *testing.T) {
++	in := termenv.CSI + "1m" + "ab" + termenv.CSI + termenv.ResetSeq + "m"
++	if contractANSIWidth(t, in) != 2 {
++		t.Fatalf("unexpected width: %d", contractANSIWidth(t, in))
++	}
++}
++
++func TestMarsHasANSI_DetectsEscapeSequences(t *testing.T) {
++	if contractHasANSI(t, "plain") {
++		t.Fatalf("expected no ANSI")
++	}
++	if !contractHasANSI(t, termenv.CSI + "1m" + "x") {
++		t.Fatalf("expected ANSI")
++	}
++}
++
++func TestMarsTruncateANSI_AppendsResetIfSGRActive(t *testing.T) {
++	in := termenv.CSI + "1m" + "abcdef"
++	out := contractTruncateANSI(t, in, 3, truncateOptions{})
++	want := termenv.CSI + "1m" + "abc" + termenv.CSI + termenv.ResetSeq + "m"
++	if out != want {
++		t.Fatalf("unexpected output:\nwant: %q\n got: %q", want, out)
++	}
++}
++
++func TestMarsTruncateANSI_DoesNotSplitControlSequences(t *testing.T) {
++	longCSI := termenv.CSI + "38;2;255;0;0m"
++	open := termenv.OSC + "8;;https://example.com" + termenv.ST
++	in := longCSI + open + "Z"
++
++	out := contractTruncateANSI(t, in, 0, truncateOptions{})
++	assertNoSplitControlSequences(t, out)
++
++	if strings.Contains(out, "Z") {
++		t.Fatalf("expected visible text to be truncated")
++	}
++}
++
++func TestMarsTruncateANSI_TailInheritsActiveStyle(t *testing.T) {
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	sgrOpen := termenv.CSI + "31m"
++	in := sgrOpen + "Hello World" + resetSeq
++	out := contractTruncateANSI(t, in, 6, truncateOptions{Tail: "."})
++	assertNoSplitControlSequences(t, out)
++	if !strings.HasSuffix(out, resetSeq) {
++		t.Fatalf("expected final reset, got %q", out)
++	}
++	assertTailStyled(t, out, sgrOpen, ".", resetSeq)
++}
++
++func TestMarsTruncateANSI_ClosesHyperlink(t *testing.T) {
++	open := termenv.OSC + "8;;https://example.com" + termenv.ST
++	close := termenv.OSC + "8;;" + termenv.ST
++	in := open + "abcdef" + close
++	out := contractTruncateANSI(t, in, 3, truncateOptions{})
++	want := open + "abc" + close
++	if out != want {
++		t.Fatalf("unexpected output:\nwant: %q\n got: %q", want, out)
++	}
++}
++
++func TestMarsStyleTruncate_PreservesOuterStyleAndTruncates(t *testing.T) {
++	styled := termenv.String("abcdef").Bold()
++	out := contractStyleTruncate(t, styled, 3, truncateOptions{Tail: ".", PreserveResets: false})
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	startSeq := strings.TrimSuffix(termenv.String("").Bold().String(), resetSeq)
++	want := startSeq + "ab." + resetSeq
++	if out != want {
++		t.Fatalf("unexpected output:\nwant: %q\n got: %q", want, out)
++	}
++}
++
++func TestMarsOutputTruncate_UsesPreserveResets(t *testing.T) {
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	boldOpen := termenv.CSI + "1m"
++	input := boldOpen + "a" + resetSeq + "b"
++
++	o := termenv.NewOutput(io.Discard, termenv.WithProfile(termenv.ANSI), contractWithPreserveResets(t, true))
++	got := contractOutputTruncate(t, o, input, 10, truncateOptions{})
++	if strings.Count(got, boldOpen) != 2 {
++		t.Fatalf("expected style re-open after reset, got %q", got)
++	}
++	if !strings.Contains(got, resetSeq+boldOpen) {
++		t.Fatalf("expected reset followed by style re-open, got %q", got)
++	}
++	if !strings.HasSuffix(got, resetSeq) {
++		t.Fatalf("expected final reset, got %q", got)
++	}
++}
++
++func TestMarsOutputTruncate_OptsOverridesDefault(t *testing.T) {
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	boldOpen := termenv.CSI + "1m"
++	input := boldOpen + "a" + resetSeq + "b"
++
++	o := termenv.NewOutput(io.Discard, termenv.WithProfile(termenv.ANSI), contractWithPreserveResets(t, false))
++	got := contractOutputTruncate(t, o, input, 10, truncateOptions{PreserveResets: true})
++	if strings.Count(got, boldOpen) != 2 {
++		t.Fatalf("expected opts.PreserveResets to override output default, got %q", got)
++	}
++	if !strings.Contains(got, resetSeq+boldOpen) {
++		t.Fatalf("expected reset followed by style re-open, got %q", got)
++	}
++}
++
++func TestMarsPreserveResets_CompoundReset(t *testing.T) {
++	styled := contractPreserveResets(t, termenv.String("").Foreground(termenv.ANSI.Color("2")))
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	startSeq := strings.TrimSuffix(styled.Styled(""), resetSeq)
++	compoundResetSeq := termenv.CSI + "1;0;31m"
++
++	in := "a" + compoundResetSeq + "b"
++	out := styled.Styled(in)
++	want := startSeq + "a" + compoundResetSeq + startSeq + "b" + resetSeq
++	if out != want {
++		t.Fatalf("unexpected output:\nwant: %q\n got: %q", want, out)
++	}
++}
++
++func TestMarsPreserveResets_TemplateFuncsPreserveResets(t *testing.T) {
++	out := termenv.NewOutput(io.Discard, termenv.WithProfile(termenv.ANSI), contractWithPreserveResets(t, true))
++	f := out.TemplateFuncs()
++
++	tpl, err := template.New("t").Funcs(f).Parse(`{{ Bold . }}`)
++	if err != nil {
++		t.Fatalf("parse: %v", err)
++	}
++
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	in := "a" + resetSeq + "b"
++
++	var buf bytes.Buffer
++	if err := tpl.Execute(&buf, in); err != nil {
++		t.Fatalf("execute: %v", err)
++	}
++
++	startSeq := strings.TrimSuffix(termenv.String("").Bold().String(), resetSeq)
++	want := startSeq + "a" + resetSeq + startSeq + "b" + resetSeq
++	if buf.String() != want {
++		t.Fatalf("unexpected output:\nwant: %q\n got: %q", want, buf.String())
++	}
++}
++
++func TestMarsTemplateTruncate_TruncatesANSIInput(t *testing.T) {
++	out := termenv.NewOutput(io.Discard, termenv.WithProfile(termenv.ANSI))
++	f := out.TemplateFuncs()
++
++	tpl, err := template.New("t").Funcs(f).Parse(`{{ Truncate 3 "." . }}`)
++	if err != nil {
++		t.Fatalf("parse: %v", err)
++	}
++
++	in := termenv.CSI + "1m" + "abcdef"
++	var buf bytes.Buffer
++	if err := tpl.Execute(&buf, in); err != nil {
++		t.Fatalf("execute: %v", err)
++	}
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	startSeq := strings.TrimSuffix(termenv.String("").Bold().String(), resetSeq)
++	want := startSeq + "ab." + resetSeq
++	if buf.String() != want {
++		t.Fatalf("unexpected output:\nwant: %q\n got: %q", want, buf.String())
++	}
++}
++
++func TestMarsAscii_TruncateDoesNotEmitANSI(t *testing.T) {
++	o := termenv.NewOutput(io.Discard, termenv.WithProfile(termenv.Ascii), contractWithPreserveResets(t, true))
++	s := o.String("abcdef").Bold()
++	got := contractStyleTruncate(t, s, 3, truncateOptions{Tail: ".", PreserveResets: true})
++	if got != "abc" {
++		t.Fatalf("Style.Truncate unexpected output: %q", got)
++	}
++	if strings.Contains(got, "\x1b") {
++		t.Fatalf("expected ascii profile to emit no ANSI, got %q", got)
++	}
++
++	got2 := contractOutputTruncate(t, o, "abcdef", 3, truncateOptions{Tail: ".", PreserveResets: true})
++	if got2 != "ab." {
++		t.Fatalf("Output.Truncate unexpected output: %q", got2)
++	}
++	if strings.Contains(got2, "\x1b") {
++		t.Fatalf("expected ascii profile to emit no ANSI, got %q", got2)
++	}
++}
++
++func TestMarsTemplateTruncateLowercase(t *testing.T) {
++	out := termenv.NewOutput(io.Discard, termenv.WithProfile(termenv.ANSI))
++	f := out.TemplateFuncs()
++
++	tpl, err := template.New("t").Funcs(f).Parse(`{{ truncate 3 . }}`)
++	if err != nil {
++		t.Fatalf("parse: %v", err)
++	}
++
++	in := termenv.CSI + "1m" + "abcdef"
++	var buf bytes.Buffer
++	if err := tpl.Execute(&buf, in); err != nil {
++		t.Fatalf("execute: %v", err)
++	}
++	got := buf.String()
++	resetSeq := termenv.CSI + termenv.ResetSeq + "m"
++	if !strings.HasPrefix(got, termenv.CSI+"1m") {
++		t.Fatalf("expected SGR to be preserved, got %q", got)
++	}
++	if !strings.HasSuffix(got, resetSeq) {
++		t.Fatalf("expected final reset, got %q", got)
++	}
++	stripped := contractStripANSI(t, got)
++	if stripped != "abc" {
++		t.Fatalf("expected visible text 'abc', got %q", stripped)
++	}
++}
++
++
++func TestMarsWideRunesBytesNotTreatedAsControl(t *testing.T) {
++	in := "日本語"
++	if got := contractStripANSI(t, in); got != in {
++		t.Fatalf("StripANSI mangled plain wide text: want %q got %q", in, got)
++	}
++	if w := contractANSIWidth(t, "日本"); w != 4 {
++		t.Fatalf("unexpected width: %d", w)
++	}
++	if got := contractTruncateANSI(t, in, 4, truncateOptions{}); got != "日本" {
++		t.Fatalf("unexpected truncation: %q", got)
++	}
++	if got := contractTruncateANSI(t, "日本語", 5, truncateOptions{Tail: "~"}); got != "日本~" {
++		t.Fatalf("unexpected truncation with tail: %q", got)
++	}
++}
+diff --git b/ansi_new/parser_test.go b/ansi_new/parser_test.go
+new file mode 100644
+index 0000000..cd53998
+--- /dev/null
++++ b/ansi_new/parser_test.go
+@@ -0,0 +1,55 @@
++//go:build new
++// +build new
++
++package ansi_new
++
++import (
++	"testing"
++)
++
++func TestTokenize_PartialSequenceDoesNotPanic(t *testing.T) {
++	_ = contractTokenize(t, "abc\x1b[")
++	_ = contractTokenize(t, "abc\x1b]8;;https://example.com")
++}
++
++func TestTokenize_ClassifiesTokenKinds(t *testing.T) {
++	open := "\x1b]8;;https://example.com\x1b\\"
++	close := "\x1b]8;;\x1b\\"
++	input := "\x1b[1m" + open + "hello" + "\x1b[0m" + close
++	tokens := contractTokenize(t, input)
++
++	wantTypes := []int{
++		contractTokenSGR,
++		contractTokenHyperlinkOpen,
++		contractTokenText,
++		contractTokenReset,
++		contractTokenHyperlinkClose,
++	}
++
++	if len(tokens) != len(wantTypes) {
++		t.Fatalf("expected %d tokens, got %d: %+v", len(wantTypes), len(tokens), tokens)
++	}
++	for i, want := range wantTypes {
++		if tokens[i].Type != want {
++			t.Fatalf("token[%d]: want type %d, got %d (raw=%q)", i, want, tokens[i].Type, tokens[i].Raw)
++		}
++	}
++
++	if tokens[2].Text != "hello" {
++		t.Fatalf("expected text token with Text=\"hello\", got %q", tokens[2].Text)
++	}
++	if tokens[0].Raw != "\x1b[1m" {
++		t.Fatalf("expected SGR token Raw=\"\\x1b[1m\", got %q", tokens[0].Raw)
++	}
++}
++
++func TestTokenize_CompoundResetClassifiedAsReset(t *testing.T) {
++	input := "\x1b[1;0;31m"
++	tokens := contractTokenize(t, input)
++	if len(tokens) != 1 {
++		t.Fatalf("expected 1 token, got %d: %+v", len(tokens), tokens)
++	}
++	if tokens[0].Type != contractTokenReset {
++		t.Fatalf("expected TokenReset for compound sequence with param 0, got type %d", tokens[0].Type)
++	}
++}
+diff --git a/ansi_new/truncate_test.go b/ansi_new/truncate_test.go
+new file mode 100644
+index 0000000..8e19ced
+--- /dev/null
++++ b/ansi_new/truncate_test.go
+@@ -0,0 +1,230 @@
++//go:build new
++// +build new
++
++package ansi_new
++
++import (
++	"strings"
++	"testing"
++)
++
++func assertNoSplitControlSequences(t *testing.T, s string) {
++	t.Helper()
++	for i := 0; i < len(s); i++ {
++		if s[i] != '\x1b' {
++			continue
++		}
++		if i+1 >= len(s) {
++			t.Fatalf("found trailing ESC at end of string: %q", s)
++		}
++		switch s[i+1] {
++		case '[':
++			ok := false
++			for j := i + 2; j < len(s); j++ {
++				b := s[j]
++				if b >= '@' && b <= '~' {
++					ok = true
++					i = j
++					break
++				}
++			}
++			if !ok {
++				t.Fatalf("found partial CSI sequence: %q", s)
++			}
++		case ']':
++			ok := false
++			for j := i + 2; j < len(s); j++ {
++				switch s[j] {
++				case '\a':
++					ok = true
++					i = j
++					break
++				case '\x1b':
++					if j+1 < len(s) && s[j+1] == '\\' {
++						ok = true
++						i = j + 1
++						break
++					}
++				}
++				if ok {
++					break
++				}
++			}
++			if !ok {
++				t.Fatalf("found partial OSC sequence: %q", s)
++			}
++		default:
++			// Not a CSI/OSC we care about.
++		}
++	}
++}
++
++func assertTailStyled(t *testing.T, out, sgrOpen, tail, resetSeq string) {
++	t.Helper()
++	idxTail := strings.Index(out, tail)
++	if idxTail < 0 {
++		t.Fatalf("expected tail %q in output %q", tail, out)
++	}
++	idxOpen := strings.LastIndex(out[:idxTail], sgrOpen)
++	if idxOpen < 0 {
++		t.Fatalf("expected SGR open %q before tail in %q", sgrOpen, out)
++	}
++	if strings.Contains(out[idxOpen:idxTail], resetSeq) {
++		t.Fatalf("expected tail to inherit active style; found reset between open and tail: %q", out)
++	}
++}
++
++func TestTruncate_CuttingThroughMultiParamSGR(t *testing.T) {
++	in := "\x1b[1;31;4mHello World\x1b[0m"
++	out := contractTruncateANSI(t, in, 5, truncateOptions{})
++	want := "\x1b[1;31;4mHello\x1b[0m"
++	if out != want {
++		t.Fatalf("want %q, got %q", want, out)
++	}
++}
++
++
++
++func TestTruncate_WideUnicodeAtBoundary_WithinSGR(t *testing.T) {
++	in := "\x1b[31mAB日本CD\x1b[0m"
++	out := contractTruncateANSI(t, in, 5, truncateOptions{Tail: "."})
++	want := "\x1b[31mAB日.\x1b[0m"
++	if out != want {
++		t.Fatalf("want %q, got %q", want, out)
++	}
++}
++
++func TestTruncate_HyperlinkCloseInsertedWhenMissingClose(t *testing.T) {
++	open := "\x1b]8;;https://example.com\x1b\\"
++	close := "\x1b]8;;\x1b\\"
++	in := open + "Click here for more"
++	out := contractTruncateANSI(t, in, 5, truncateOptions{})
++	want := open + "Click" + close
++	if out != want {
++		t.Fatalf("want %q, got %q", want, out)
++	}
++}
++
++func TestTruncate_TailFitsWithinWidthBudget_AndIsStyled(t *testing.T) {
++	in := "\x1b[31mHello World\x1b[0m"
++	out := contractTruncateANSI(t, in, 8, truncateOptions{Tail: "."})
++	assertNoSplitControlSequences(t, out)
++	if contractANSIWidth(t, out) != 8 {
++		t.Fatalf("expected visible width 8, got %d (%q)", contractANSIWidth(t, out), out)
++	}
++	if !strings.HasPrefix(out, "\x1b[31m") {
++		t.Fatalf("expected output to preserve the opening SGR, got %q", out)
++	}
++	if !strings.HasSuffix(out, "\x1b[0m") {
++		t.Fatalf("expected output to end with SGR reset, got %q", out)
++	}
++}
++
++func TestTruncate_TailInheritsActiveStyle(t *testing.T) {
++	resetSeq := "\x1b[0m"
++	sgrOpen := "\x1b[31m"
++	in := sgrOpen + "Hello World" + resetSeq
++	out := contractTruncateANSI(t, in, 6, truncateOptions{Tail: "."})
++	assertNoSplitControlSequences(t, out)
++	if !strings.HasSuffix(out, resetSeq) {
++		t.Fatalf("expected final reset, got %q", out)
++	}
++	assertTailStyled(t, out, sgrOpen, ".", resetSeq)
++}
++
++func TestTruncate_StripANSI_RemovesOSCAndCSI_FromTruncatedOutput(t *testing.T) {
++	open := "\x1b]8;;https://example.com\x1b\\"
++	close := "\x1b]8;;\x1b\\"
++	in := "\x1b[1m" + open + "日本語XYZ" + close + "\x1b[0m"
++	out := contractTruncateANSI(t, in, 4, truncateOptions{Tail: "."})
++	if strings.Contains(contractStripANSI(t, out), string('\x1b')) {
++		t.Fatalf("expected StripANSI to remove all ANSI escapes from truncated output")
++	}
++	if got := contractStripANSI(t, out); got != "日." {
++		t.Fatalf("want %q, got %q (raw=%q)", "日.", got, out)
++	}
++}
++
++func TestTruncate_HasANSI_DetectsOSC_InTruncatedOutput(t *testing.T) {
++	open := "\x1b]8;;https://x.com\x1b\\"
++	close := "\x1b]8;;\x1b\\"
++	in := open + "link" + close
++	out := contractTruncateANSI(t, in, 2, truncateOptions{})
++	want := open + "li" + close
++	if out != want {
++		t.Fatalf("want %q, got %q", want, out)
++	}
++	if !contractHasANSI(t, out) {
++		t.Fatalf("expected HasANSI true")
++	}
++}
++
++func TestTruncate_PreserveResets_ReopensAfterShortReset(t *testing.T) {
++	in := "\x1b[31mfoo\x1b[mbarbaz"
++	out := contractTruncateANSI(t, in, 4, truncateOptions{PreserveResets: true})
++	if !strings.Contains(out, "\x1b[m\x1b[31m") {
++		t.Fatalf("expected short reset followed by style re-open, got %q", out)
++	}
++	if !strings.HasSuffix(out, "\x1b[0m") {
++		t.Fatalf("expected final reset, got %q", out)
++	}
++}
++
++
++
++func TestTruncate_OSC8InsideSGRStyling(t *testing.T) {
++	in := "\x1b[1m\x1b]8;;https://x.com\x1b\\link\x1b]8;;\x1b\\\x1b[0m"
++	out := contractTruncateANSI(t, in, 2, truncateOptions{})
++	if !strings.Contains(out, "\x1b]8;;\x1b\\") {
++		t.Fatalf("expected hyperlink close to be present, got %q", out)
++	}
++	if !strings.Contains(out, "\x1b[1m") {
++		t.Fatalf("expected bold SGR to be preserved, got %q", out)
++	}
++}
++
++func TestANSIWidth_ZeroWidthSpaceIsZeroWidth(t *testing.T) {
++	if contractANSIWidth(t, "\u200b") != 0 {
++		t.Fatalf("expected zero-width space to have width 0")
++	}
++}
++
++func TestTruncate_ZeroWidthUnicodeAndControlSequences_DoNotCount(t *testing.T) {
++	in := "\x1b[1mA\x1b[0mB\u200bC"
++	out := contractTruncateANSI(t, in, 3, truncateOptions{})
++	if contractANSIWidth(t, out) != 3 {
++		t.Fatalf("want width 3, got %d (%q)", contractANSIWidth(t, out), out)
++	}
++	if !strings.Contains(out, "\x1b[1m") {
++		t.Fatalf("expected SGR to be preserved, got %q", out)
++	}
++}
++
++func TestTruncate_DoesNotSplitOSCSequence_WhenWidthZero(t *testing.T) {
++	open := "\x1b]8;;https://example.com\x1b\\"
++	close := "\x1b]8;;\x1b\\"
++	in := open + "Z"
++	out := contractTruncateANSI(t, in, 0, truncateOptions{})
++	assertNoSplitControlSequences(t, out)
++	want := open + close
++	if out != "" && out != want {
++		t.Fatalf("want %q, got %q", want, out)
++	}
++}
++
++func TestTruncate_DoesNotSplitCSIOrOSC_WhenWidthZero(t *testing.T) {
++	longCSI := "\x1b[38;2;255;0;0m"
++	open := "\x1b]8;;https://example.com\x1b\\"
++	in := longCSI + open + "Z"
++	out := contractTruncateANSI(t, in, 0, truncateOptions{})
++	assertNoSplitControlSequences(t, out)
++	if strings.Contains(out, "\x1b[38;2;255;0;0") && !strings.Contains(out, longCSI) {
++		t.Fatalf("expected CSI to be preserved as a whole token")
++	}
++	if strings.Contains(out, "\x1b]8;;https://example.com") && !strings.Contains(out, open) {
++		t.Fatalf("expected OSC to be preserved as a whole token")
++	}
++	if strings.Contains(out, "Z") {
++		t.Fatalf("expected visible text to be truncated")
++	}
++}
+diff --git b/test.sh b/test.sh
+new file mode 100755
+index 0000000..8cbd5cb
+--- /dev/null
++++ b/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++set -e
++MODE=${1:-new}
++if [ "$MODE" = "base" ]; then
++  go test $(go list ./... | grep -v '/_mars$' | grep -v '/ansi_new$')
++elif [ "$MODE" = "new" ]; then
++  go test ./_mars
++  go test -tags=new ./ansi_new
++else
++  echo "Usage: $0 [base|new]"
++  exit 1
++fi
+diff --git a/_mars/contract_helpers_test.go b/_mars/contract_helpers_test.go
+new file mode 100644
+--- /dev/null
++++ b/_mars/contract_helpers_test.go
+@@ -0,0 +1,100 @@
++package mars
++
++import (
++    "testing"
++    "github.com/muesli/termenv"
++)
++
++type truncateOptions struct {
++    Tail string
++    PreserveResets bool
++}
++
++var bindStripANSI func(s string) string
++
++func contractStripANSI(t *testing.T, s string) string {
++    t.Helper()
++    if bindStripANSI == nil {
++        t.Fatal("required API unavailable: StripANSI")
++        return ""
++    }
++    return bindStripANSI(s)
++}
++
++var bindANSIWidth func(s string) int
++
++func contractANSIWidth(t *testing.T, s string) int {
++    t.Helper()
++    if bindANSIWidth == nil {
++        t.Fatal("required API unavailable: ANSIWidth")
++        return 0
++    }
++    return bindANSIWidth(s)
++}
++
++var bindHasANSI func(s string) bool
++
++func contractHasANSI(t *testing.T, s string) bool {
++    t.Helper()
++    if bindHasANSI == nil {
++        t.Fatal("required API unavailable: HasANSI")
++        return false
++    }
++    return bindHasANSI(s)
++}
++
++var bindTruncateANSI func(s string, width int, opts truncateOptions) string
++
++func contractTruncateANSI(t *testing.T, s string, width int, opts truncateOptions) string {
++    t.Helper()
++    if bindTruncateANSI == nil {
++        t.Fatal("required API unavailable: TruncateANSI")
++        return ""
++    }
++    return bindTruncateANSI(s, width, opts)
++}
++
++var bindWithPreserveResets func(enabled bool) termenv.OutputOption
++
++func contractWithPreserveResets(t *testing.T, enabled bool) termenv.OutputOption {
++    t.Helper()
++    if bindWithPreserveResets == nil {
++        t.Fatal("required API unavailable: WithPreserveResets")
++        return nil
++    }
++    return bindWithPreserveResets(enabled)
++}
++
++var bindPreserveResets func(style termenv.Style) termenv.Style
++
++func contractPreserveResets(t *testing.T, style termenv.Style) termenv.Style {
++    t.Helper()
++    if bindPreserveResets == nil {
++        t.Fatal("required API unavailable: PreserveResets")
++        return termenv.Style{}
++    }
++    return bindPreserveResets(style)
++}
++
++var bindStyleTruncate func(style termenv.Style, width int, opts truncateOptions) string
++
++func contractStyleTruncate(t *testing.T, style termenv.Style, width int, opts truncateOptions) string {
++    t.Helper()
++    if bindStyleTruncate == nil {
++        t.Fatal("required API unavailable: StyleTruncate")
++        return ""
++    }
++    return bindStyleTruncate(style, width, opts)
++}
++
++var bindOutputTruncate func(output *termenv.Output, s string, width int, opts truncateOptions) string
++
++func contractOutputTruncate(t *testing.T, output *termenv.Output, s string, width int, opts truncateOptions) string {
++    t.Helper()
++    if bindOutputTruncate == nil {
++        t.Fatal("required API unavailable: OutputTruncate")
++        return ""
++    }
++    return bindOutputTruncate(output, s, width, opts)
++}
++
+diff --git a/_mars/contract_native_test.go b/_mars/contract_native_test.go
+new file mode 100644
+--- /dev/null
++++ b/_mars/contract_native_test.go
+@@ -0,0 +1,22 @@
++//go:build !termenv_legacy_contract
++
++package mars
++
++import "github.com/muesli/termenv"
++
++func init() {
++    bindWithPreserveResets = termenv.WithPreserveResets
++    bindStripANSI = termenv.StripANSI
++    bindANSIWidth = termenv.ANSIWidth
++    bindHasANSI = termenv.HasANSI
++    bindTruncateANSI = func(s string, width int, options truncateOptions) string {
++        return termenv.TruncateANSI(s, width, termenv.TruncateOptions{Tail: options.Tail, PreserveResets: options.PreserveResets})
++    }
++    bindPreserveResets = termenv.Style.PreserveResets
++    bindStyleTruncate = func(style termenv.Style, width int, options truncateOptions) string {
++        return style.Truncate(width, termenv.TruncateOptions{Tail: options.Tail, PreserveResets: options.PreserveResets})
++    }
++    bindOutputTruncate = func(output *termenv.Output, s string, width int, options truncateOptions) string {
++        return output.Truncate(s, width, termenv.TruncateOptions{Tail: options.Tail, PreserveResets: options.PreserveResets})
++    }
++}
+diff --git a/ansi_new/contract_helpers_test.go b/ansi_new/contract_helpers_test.go
+new file mode 100644
+--- /dev/null
++++ b/ansi_new/contract_helpers_test.go
+@@ -0,0 +1,80 @@
++//go:build new
++
++package ansi_new
++
++import "testing"
++
++type truncateOptions struct {
++    Tail string
++    PreserveResets bool
++}
++
++type testToken struct {
++    Type int
++    Raw string
++    Text string
++}
++
++var (
++    contractTokenSGR int
++    contractTokenHyperlinkOpen int
++    contractTokenText int
++    contractTokenReset int
++    contractTokenHyperlinkClose int
++)
++
++var bindStripANSI func(s string) string
++
++func contractStripANSI(t *testing.T, s string) string {
++    t.Helper()
++    if bindStripANSI == nil {
++        t.Fatal("required API unavailable: StripANSI")
++        return ""
++    }
++    return bindStripANSI(s)
++}
++
++var bindANSIWidth func(s string) int
++
++func contractANSIWidth(t *testing.T, s string) int {
++    t.Helper()
++    if bindANSIWidth == nil {
++        t.Fatal("required API unavailable: ANSIWidth")
++        return 0
++    }
++    return bindANSIWidth(s)
++}
++
++var bindHasANSI func(s string) bool
++
++func contractHasANSI(t *testing.T, s string) bool {
++    t.Helper()
++    if bindHasANSI == nil {
++        t.Fatal("required API unavailable: HasANSI")
++        return false
++    }
++    return bindHasANSI(s)
++}
++
++var bindTruncateANSI func(s string, width int, opts truncateOptions) string
++
++func contractTruncateANSI(t *testing.T, s string, width int, opts truncateOptions) string {
++    t.Helper()
++    if bindTruncateANSI == nil {
++        t.Fatal("required API unavailable: TruncateANSI")
++        return ""
++    }
++    return bindTruncateANSI(s, width, opts)
++}
++
++var bindTokenize func(s string) []testToken
++
++func contractTokenize(t *testing.T, s string) []testToken {
++    t.Helper()
++    if bindTokenize == nil {
++        t.Fatal("required API unavailable: Tokenize")
++        return nil
++    }
++    return bindTokenize(s)
++}
++
+diff --git a/ansi_new/contract_native_test.go b/ansi_new/contract_native_test.go
+new file mode 100644
+--- /dev/null
++++ b/ansi_new/contract_native_test.go
+@@ -0,0 +1,31 @@
++//go:build new && !termenv_legacy_contract
++
++package ansi_new
++
++import "github.com/muesli/termenv/ansi"
++
++func init() {
++    bindStripANSI = ansi.StripANSI
++    bindANSIWidth = ansi.ANSIWidth
++    bindHasANSI = ansi.HasANSI
++    bindTruncateANSI = func(s string, width int, options truncateOptions) string {
++        return ansi.TruncateANSI(s, width, ansi.TruncateOptions{Tail: options.Tail, PreserveResets: options.PreserveResets})
++    }
++    contractTokenSGR = int(ansi.TokenSGR)
++    contractTokenHyperlinkOpen = int(ansi.TokenHyperlinkOpen)
++    contractTokenText = int(ansi.TokenText)
++    contractTokenReset = int(ansi.TokenReset)
++    contractTokenHyperlinkClose = int(ansi.TokenHyperlinkClose)
++    bindTokenize = func(s string) []testToken {
++        input := ansi.Tokenize(s)
++        tokens := make([]testToken, len(input))
++        for i, token := range input {
++            tokens[i] = testToken{
++                Type: int(token.Type),
++                Raw: token.Raw,
++                Text: token.Text,
++            }
++        }
++        return tokens
++    }
++}

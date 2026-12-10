@@ -1,0 +1,4 @@
+[
+  "packages/core/tests/predicate.test.ts",
+  "test.sh"
+]

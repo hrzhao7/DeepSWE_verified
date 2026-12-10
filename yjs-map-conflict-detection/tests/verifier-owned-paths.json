@@ -1,0 +1,5 @@
+[
+  "test.sh",
+  "tests/index.js",
+  "tests/map-conflicts.tests.js"
+]

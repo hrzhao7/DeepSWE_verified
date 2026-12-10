@@ -1,0 +1,7 @@
+[
+  "pkg/orderedmap/jsonpath_contract_test.go",
+  "pkg/orderedmap/jsonpath_test.go",
+  "pkg/yttlibrary/jsonpath_contract_test.go",
+  "pkg/yttlibrary/jsonpath_starlark_test.go",
+  "test.sh"
+]

@@ -1,0 +1,15 @@
+[
+  "test.sh",
+  "tests/data/preformatted/200_create_table.sql",
+  "tests/data/preformatted/201_create_table_comprehensive.sql",
+  "tests/data/preformatted/202_create_table_products.sql",
+  "tests/data/preformatted/203_create_table_audit_log.sql",
+  "tests/data/preformatted/400_create_table.sql",
+  "tests/data/unformatted/200_create_table.sql",
+  "tests/data/unformatted/201_create_table_comprehensive.sql",
+  "tests/data/unformatted/202_create_table_products.sql",
+  "tests/data/unformatted/203_create_table_audit_log.sql",
+  "tests/functional_tests/test_create_table_functional.py",
+  "tests/unit_tests/test_create_table.py",
+  "tests/unit_tests/test_rule.py"
+]

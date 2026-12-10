@@ -1,0 +1,5 @@
+[
+  "core/engine/src/tests/evaluation.rs",
+  "core/engine/src/tests/mod.rs",
+  "test.sh"
+]

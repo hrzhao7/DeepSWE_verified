@@ -1,0 +1,8 @@
+[
+  "test.sh",
+  "tests/test_igel/test_feature_schema_persistence.py",
+  "tests/test_igel/constants.py",
+  "tests/test_igel/helper.py",
+  "tests/test_igel/mock.py",
+  "tests/test_igel/test_igel.py"
+]

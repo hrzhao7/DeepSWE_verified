@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/test_implicit_head_options.py"
+]

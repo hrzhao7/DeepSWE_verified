@@ -1,0 +1,5 @@
+[
+  "s2/pointcompression_test.go",
+  "s2/shapeindex_encode_test.go",
+  "test.sh"
+]

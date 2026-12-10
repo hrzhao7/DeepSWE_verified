@@ -1,0 +1,9 @@
+{
+  "feature_reports": [
+    "new.xml"
+  ],
+  "required_phases": [
+    "base",
+    "new"
+  ]
+}

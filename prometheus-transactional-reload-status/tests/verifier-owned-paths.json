@@ -1,0 +1,10 @@
+[
+  "cmd/prometheus/enable_feature_edgecases_test.go",
+  "cmd/prometheus/features_test.go",
+  "cmd/prometheus/main_test.go",
+  "cmd/prometheus/query_log_test.go",
+  "cmd/prometheus/reload_state_test.go",
+  "cmd/prometheus/reload_test.go",
+  "cmd/prometheus/transactional_reload_test.go",
+  "test.sh"
+]

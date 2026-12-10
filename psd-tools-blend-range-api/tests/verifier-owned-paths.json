@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/psd_tools/api/test_blend_range.py"
+]

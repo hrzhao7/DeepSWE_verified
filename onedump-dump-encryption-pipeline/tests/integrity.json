@@ -1,0 +1,8 @@
+{
+  "candidate_test_paths": [
+    "*_test.go"
+  ],
+  "feature_reports": [
+    "new-ctrf.json"
+  ]
+}

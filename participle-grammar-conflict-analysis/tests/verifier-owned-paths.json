@@ -1,0 +1,8 @@
+[
+  "analyze_extra_test.go",
+  "analyze_legacy_contract_test.go",
+  "analyze_native_contract_test.go",
+  "analyze_run_contract_test.go",
+  "analyze_test.go",
+  "test.sh"
+]

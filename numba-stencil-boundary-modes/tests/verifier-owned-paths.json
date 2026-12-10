@@ -1,0 +1,4 @@
+[
+  "numba/tests/test_stencils.py",
+  "test.sh"
+]

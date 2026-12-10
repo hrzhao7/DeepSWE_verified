@@ -1,0 +1,19 @@
+{
+  "fail_to_pass": [
+    "github.com/open-policy-agent/opa/cmd.TestEvalPartialSourceReconstructsTemplateStrings",
+    "github.com/open-policy-agent/opa/v1/rego.TestPartialReconstructsNestedTemplateStrings",
+    "github.com/open-policy-agent/opa/v1/rego.TestPartialReconstructsTemplateStringsInResidualQueries",
+    "github.com/open-policy-agent/opa/v1/rego.TestPartialReconstructsTemplateStringsInSupportModules",
+    "github.com/open-policy-agent/opa/v1/rego.TestPartialResultReconstructsTemplateStringsInGeneratedModules",
+    "github.com/open-policy-agent/opa/v1/rego.TestPartialReconstructsTemplateStringsBodyBoundVar"
+  ],
+  "pass_to_pass": [
+    "github.com/open-policy-agent/opa/cmd.TestEvalPartialFormattedOutput",
+    "github.com/open-policy-agent/opa/cmd.TestEvalPartialFormattedOutput/pretty",
+    "github.com/open-policy-agent/opa/cmd.TestEvalPartialFormattedOutput/source",
+    "github.com/open-policy-agent/opa/v1/rego.TestPartialResultWithNamespace"
+  ],
+  "required_additions": [
+    "github.com/open-policy-agent/opa/v1/rego.TestPartialReconstructsTemplateStringsWithAllComponentsPreserved"
+  ]
+}

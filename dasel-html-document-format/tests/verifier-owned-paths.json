@@ -1,0 +1,5 @@
+[
+  "parsing/html/html_test.go",
+  "parsing/html/html_verifier_stub_test.go",
+  "test.sh"
+]

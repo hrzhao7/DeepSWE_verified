@@ -1,0 +1,9 @@
+{
+  "feature_reports": [
+    "new-ctrf.json"
+  ],
+  "candidate_test_paths": [
+    "vm/*_test.go",
+    "env/*_test.go"
+  ]
+}

@@ -1,0 +1,15 @@
+[
+  "checkers/brokenDocLink_cases_test.go",
+  "checkers/checkers_test.go",
+  "checkers/internal/linttest/linttest.go",
+  "checkers/testdata/brokenDocLink/negative_tests.go",
+  "checkers/testdata/brokenDocLink/positive_tests.go",
+  "checkers/testdata/brokenDocLink_cases/builtin_qualified_ref/test_case.go",
+  "checkers/testdata/brokenDocLink_cases/doc_list_link/test_case.go",
+  "checkers/testdata/brokenDocLink_cases/dot_import_member/test_case.go",
+  "checkers/testdata/brokenDocLink_cases/field_doc_broken_link/test_case.go",
+  "checkers/testdata/brokenDocLink_cases/grouped_decl_spec_pos/test_case.go",
+  "checkers/testdata/brokenDocLink_cases/renamed_import_member_broken/test_case.go",
+  "checkers/testdata/brokenDocLink_cases/renamed_import_member_valid/test_case.go",
+  "test.sh"
+]

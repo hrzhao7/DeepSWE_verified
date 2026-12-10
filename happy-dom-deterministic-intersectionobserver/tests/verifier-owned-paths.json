@@ -1,0 +1,4 @@
+[
+  "packages/happy-dom/test/intersection-observer/IntersectionObserver.challenge.test.ts",
+  "test.sh"
+]

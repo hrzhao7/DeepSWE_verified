@@ -1,0 +1,6 @@
+[
+  "src/entity/actions/lazy-integration.new.test.ts",
+  "src/schema/lazy/lazy.new.test.ts",
+  "test.sh",
+  "vitest.new.config.ts"
+]

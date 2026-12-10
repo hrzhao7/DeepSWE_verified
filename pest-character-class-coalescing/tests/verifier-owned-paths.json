@@ -1,0 +1,6 @@
+[
+  "derive/tests/grammar.rs",
+  "meta/tests/charclass_contract/expected.rs",
+  "meta/tests/charclass_tests.rs",
+  "test.sh"
+]

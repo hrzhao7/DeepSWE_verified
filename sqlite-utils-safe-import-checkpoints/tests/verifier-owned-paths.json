@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/test_safe_bulk_import.py"
+]

@@ -1,0 +1,6 @@
+[
+  "chats_test.go",
+  "live_test.go",
+  "models_test.go",
+  "test.sh"
+]

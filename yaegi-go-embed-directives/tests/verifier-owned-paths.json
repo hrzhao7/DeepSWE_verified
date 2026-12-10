@@ -1,0 +1,5 @@
+[
+  "interp/embed_extra_test.go",
+  "interp/embed_test.go",
+  "test.sh"
+]

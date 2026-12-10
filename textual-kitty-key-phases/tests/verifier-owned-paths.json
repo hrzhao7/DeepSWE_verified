@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/test_kitty_keyboard_protocol.py"
+]

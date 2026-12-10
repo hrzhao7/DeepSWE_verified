@@ -1,0 +1,219 @@
+diff --git b/core/default_arguments_test.go b/core/default_arguments_test.go
+new file mode 100644
+index 0000000..f0648cc
+--- /dev/null
++++ b/core/default_arguments_test.go
+@@ -0,0 +1,66 @@
++//go:build defaultargs
++// +build defaultargs
++
++package core
++
++import (
++	"os"
++	"path/filepath"
++	"reflect"
++	"strconv"
++	"testing"
++
++	"github.com/mattn/anko/env"
++	"github.com/mattn/anko/parser"
++	"github.com/mattn/anko/vm"
++)
++
++func TestLoadDefaultArguments(t *testing.T) {
++	os.Setenv("ANKO_DEBUG", "")
++	tests := []struct {
++		script string
++		want   int64
++	}{
++		{script: `load('testdata/default_args.ank'); X()`, want: int64(1)},
++		{script: `load('testdata/default_args.ank'); X(4)`, want: int64(4)},
++	}
++
++	for _, test := range tests {
++		e := env.NewEnv()
++		Import(e)
++
++		stmt, err := parser.ParseSrc(test.script)
++		if err != nil {
++			t.Fatalf("ParseSrc error - received: %v - script: %v", err, test.script)
++		}
++
++		value, err := vm.Run(e, nil, stmt)
++		if err != nil {
++			t.Fatalf("Run error - received: %v - script: %v", err, test.script)
++		}
++		if value != test.want {
++			t.Fatalf("Run output - received: %#v - expected: %#v - script: %v", value, test.want, test.script)
++		}
++	}
++
++	// The loaded function must resolve the updated environment on each call.
++	path := filepath.Join(t.TempDir(), "captured_default.ank")
++	if err := os.WriteFile(path, []byte("func loaded(b = seed) { return b }\n"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	e := env.NewEnv()
++	Import(e)
++	script := `seed = 7; load(` + strconv.Quote(filepath.ToSlash(path)) + `); first = loaded(); seed = 9; [first, loaded()]`
++	stmt, err := parser.ParseSrc(script)
++	if err != nil {
++		t.Fatalf("ParseSrc error: %v", err)
++	}
++	value, err := vm.Run(e, nil, stmt)
++	if err != nil {
++		t.Fatalf("Run error for generated file: %v", err)
++	}
++	want := []interface{}{int64(7), int64(9)}
++	if !reflect.DeepEqual(value, want) {
++		t.Fatalf("Run output for generated file: received %#v, expected %#v", value, want)
++	}
++}
+diff --git b/core/testdata/default_args.ank b/core/testdata/default_args.ank
+new file mode 100644
+index 0000000..d7c733a
+--- /dev/null
++++ b/core/testdata/default_args.ank
+@@ -0,0 +1,3 @@
++func X(a = 1) {
++  return a
++}
+diff --git b/test.sh b/test.sh
+new file mode 100755
+index 0000000..1bf6642
+--- /dev/null
++++ b/test.sh
+@@ -0,0 +1,17 @@
++#!/bin/bash
++set -e
++
++case "$1" in
++  base)
++    mkdir -p /root/go/bin
++    go test ./...
++    ;;
++  new)
++    go test ./vm -tags defaultargs -run '^TestDefaultArgumentsVisible$'
++    go test ./core -tags defaultargs -run '^TestLoadDefaultArguments$'
++    ;;
++  *)
++    echo "Usage: ./test.sh {base|new}"
++    exit 1
++    ;;
++esac
+diff --git b/vm/default_arguments_test.go b/vm/default_arguments_test.go
+new file mode 100644
+index 0000000..1d2da5e
+--- /dev/null
++++ b/vm/default_arguments_test.go
+@@ -0,0 +1,109 @@
++//go:build defaultargs
++// +build defaultargs
++
++package vm
++
++import (
++	"context"
++	"reflect"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/mattn/anko/env"
++	"github.com/mattn/anko/parser"
++)
++
++func TestDefaultArgumentsVisible(t *testing.T) {
++	t.Parallel()
++
++	type defaultCase struct {
++		Script         string
++		RunOutput      interface{}
++		Output         map[string]interface{}
++		WantParseError bool
++		WantRunError   bool
++	}
++	check := func(t *testing.T, cases []defaultCase) {
++		t.Helper()
++		for _, test := range cases {
++			stmt, err := parser.ParseSrc(test.Script)
++			if test.WantParseError {
++				if err == nil || !strings.Contains(err.Error(), "invalid default argument declaration") {
++					t.Fatalf("ParseSrc error - received: %v - expected: invalid default argument declaration - script: %s", err, test.Script)
++				}
++				continue
++			}
++			if err != nil {
++				t.Errorf("ParseSrc error: %v - script: %s", err, test.Script)
++				continue
++			}
++
++			e := env.NewEnv()
++			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
++			value, err := RunContext(ctx, e, &Options{Debug: true}, stmt)
++			cancel()
++			if (err != nil) != test.WantRunError {
++				t.Errorf("Run error - received: %v - expected non-nil: %t - script: %s", err, test.WantRunError, test.Script)
++				continue
++			}
++			if !reflect.DeepEqual(value, test.RunOutput) {
++				t.Errorf("Run output - received: %#v - expected: %#v - script: %s", value, test.RunOutput, test.Script)
++			}
++			for name, want := range test.Output {
++				got, err := e.Get(name)
++				if err != nil || !reflect.DeepEqual(got, want) {
++					t.Errorf("Environment value %s - received: %#v (%v) - expected: %#v - script: %s", name, got, err, want, test.Script)
++				}
++			}
++		}
++	}
++
++	// The subtests below are run before the tests table so that they always
++	// produce results, even when a parse error case of the table aborts the
++	// table with t.Fatalf on an implementation that does not reject invalid
++	// default argument declarations.
++
++	t.Run("MultiOmissionChain", func(t *testing.T) {
++		check(t, []defaultCase{
++			{Script: `func a(b, c = b * 2, d = c + 1) { return [b, c, d] }; a(2)`, RunOutput: []interface{}{int64(2), int64(4), int64(5)}},
++		})
++	})
++
++	t.Run("MultipleDefaultsBeforeVariadic", func(t *testing.T) {
++		check(t, []defaultCase{
++			{Script: `func a(b = 1, c = 2, d...) { return [b, c, len(d)] }; a()`, RunOutput: []interface{}{int64(1), int64(2), int64(0)}},
++		})
++	})
++
++	t.Run("CallTimeFreshPerCall", func(t *testing.T) {
++		check(t, []defaultCase{
++			{Script: `c = 1; func a(b = c) { return b }; x = a(); c = 2; y = a(); return [x, y]`, RunOutput: []interface{}{int64(1), int64(2)}},
++		})
++	})
++
++	t.Run("VariadicOnlyDefaultParseError", func(t *testing.T) {
++		check(t, []defaultCase{
++			{Script: `func a(b... = 1) { return b }`, WantParseError: true},
++		})
++	})
++
++	tests := []defaultCase{
++		{Script: `func a(b = 1) { return b }; a()`, RunOutput: int64(1)},
++		{Script: `func a(b = 1) { return b }; a(2)`, RunOutput: int64(2)},
++		{Script: `func a(b, c = b + 1) { return [b, c] }; a(4)`, RunOutput: []interface{}{int64(4), int64(5)}},
++		{Script: `seed = 3; func a(b = seed + 2) { return b }; a()`, RunOutput: int64(5), Output: map[string]interface{}{"seed": int64(3)}},
++		{Script: `seed = 3; func a(b = seed + 2) { return b }; seed = 10; a()`, RunOutput: int64(12), Output: map[string]interface{}{"seed": int64(10)}},
++		{Script: `func a(b = [1, 2], c = len(b)) { return [b[1], c] }; a()`, RunOutput: []interface{}{int64(2), int64(2)}},
++		{Script: `(func(a = 1, b = a + 2) { return [a, b] })()`, RunOutput: []interface{}{int64(1), int64(3)}},
++		{Script: `module a { func b(c = 1, d = c + 1) { return [c, d] } }; a.b()`, RunOutput: []interface{}{int64(1), int64(2)}},
++		{Script: `func a(b = 1, c...) { return [b, len(c)] }; a()`, RunOutput: []interface{}{int64(1), int64(0)}},
++		{Script: `func a(b = 1, c...) { return [b, len(c)] }; a(2, 3, 4)`, RunOutput: []interface{}{int64(2), int64(2)}},
++		{Script: `func a(b, c = 2) { return c }; a()`, WantRunError: true},
++		{Script: `func a(b = 1) { return b }; a(1, 2)`, WantRunError: true},
++		{Script: `func a(b = 1, c) { return c }`, WantParseError: true},
++		{Script: `func a(b = 1, c... = 2) { return c }`, WantParseError: true},
++	}
++
++	check(t, tests)
++}

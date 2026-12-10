@@ -1,0 +1,4 @@
+[
+  "packages/core/tests/deferred.test.ts",
+  "test.sh"
+]

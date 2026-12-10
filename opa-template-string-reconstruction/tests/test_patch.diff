@@ -1,0 +1,452 @@
+diff --git b/cmd/eval_partial_template_string_test.go b/cmd/eval_partial_template_string_test.go
+new file mode 100644
+index 0000000..b56a021
+--- /dev/null
++++ b/cmd/eval_partial_template_string_test.go
+@@ -0,0 +1,54 @@
++//go:build mars_new
++
++package cmd
++
++import (
++	"bytes"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/open-policy-agent/opa/cmd/formats"
++	"github.com/open-policy-agent/opa/v1/util/test"
++)
++
++func TestEvalPartialSourceReconstructsTemplateStrings(t *testing.T) {
++	test.WithTempFS(map[string]string{
++		"test.rego": `package test
++import rego.v1
++
++msg := $"hello {input.name}"
++
++p if {
++	data.test.msg == input.expected
++}`,
++	}, func(root string) {
++		params := newEvalCommandParams()
++		params.partial = true
++		params.unknowns = []string{"input.name", "input.expected"}
++		params.disableInlining = []string{"data.test.msg"}
++		params.dataPaths = newrepeatedStringFlag([]string{root})
++		_ = params.outputFormat.Set(string(formats.Source))
++
++		var out bytes.Buffer
++
++		_, err := eval([]string{"data.test.p"}, params, &out, nil)
++		if err != nil {
++			t.Fatalf("unexpected eval error: %v", err)
++		}
++
++		got := out.String()
++
++		if strings.Contains(got, "internal.template_string") {
++			t.Fatalf("expected source output to hide internal builtin but got %s", got)
++		}
++
++		if !strings.Contains(got, filepath.ToSlash(`data.partial.test.msg = input.expected`)) {
++			t.Fatalf("expected source output to keep residual query but got %s", got)
++		}
++
++		if !strings.Contains(got, `$"hello {input.name}"`) {
++			t.Fatalf("expected source output to contain reconstructed template string but got %s", got)
++		}
++	})
++}
+diff --git b/test.sh b/test.sh
+new file mode 100755
+index 0000000..13677e4
+--- /dev/null
++++ b/test.sh
+@@ -0,0 +1,15 @@
++#!/bin/bash
++set -e
++
++case "$1" in
++  base)
++    go test ./v1/rego ./cmd -run 'TestPartialResultWithNamespace|TestEvalPartialFormattedOutput'
++    ;;
++  new)
++    go test -tags mars_new ./v1/rego ./cmd -run 'TestPartialReconstructsTemplateStrings|TestPartialResultReconstructsTemplateStrings|TestPartialReconstructsNestedTemplateStrings|TestEvalPartialSourceReconstructsTemplateStrings'
++    ;;
++  *)
++    echo "Usage: ./test.sh {base|new}"
++    exit 1
++    ;;
++esac
+diff --git b/v1/rego/partial_template_string_interpolation_test.go b/v1/rego/partial_template_string_interpolation_test.go
+new file mode 100644
+--- /dev/null
++++ b/v1/rego/partial_template_string_interpolation_test.go
+@@ -0,0 +1,101 @@
++//go:build mars_new
++
++package rego
++
++import (
++	"context"
++	"fmt"
++	"strings"
++	"testing"
++
++	"github.com/open-policy-agent/opa/v1/ast"
++)
++
++// The instruction requires reconstruction to "preserve the original
++// template-string components where they remain representable in Rego source".
++// A template string with several interpolated values must keep every
++// interpolated component and the literal parts between them in the residual
++// query.
++func TestPartialReconstructsTemplateStringsWithAllComponentsPreserved(t *testing.T) {
++	t.Parallel()
++
++	pq, err := New(
++		Query(`$"{input.a} and {input.b}" == input.c`),
++		Unknowns([]string{"input.a", "input.b", "input.c"}),
++	).Partial(context.Background())
++	if err != nil {
++		t.Fatalf("unexpected partial evaluation error: %v", err)
++	}
++
++	if len(pq.Queries) == 0 {
++		t.Fatal("expected at least one residual query")
++	}
++
++	found := false
++	for _, query := range pq.Queries {
++		got := mustFormatBody(t, query)
++		if strings.Contains(got, "internal.template_string") {
++			t.Fatalf("expected residual query to reconstruct the template string but got %s", got)
++		}
++
++		ast.WalkTerms(query, func(term *ast.Term) bool {
++			template, ok := term.Value.(*ast.TemplateString)
++			if !ok {
++				return false
++			}
++			var literal strings.Builder
++			interpolations := 0
++			for _, part := range template.Parts {
++				switch part := part.(type) {
++				case *ast.Expr:
++					interpolations++
++				case *ast.Term:
++					if value, ok := part.Value.(ast.String); ok {
++						literal.WriteString(string(value))
++					}
++				}
++			}
++			found = found || (interpolations == 2 && literal.String() == " and ")
++			return false
++		})
++	}
++
++	if !found {
++		t.Fatalf("expected both interpolations and the literal text in a residual template string, got %v", pq.Queries)
++	}
++
++	for _, tc := range []struct {
++		a, b, c string
++		matches bool
++	}{
++		{"alpha", "beta", "alpha and beta", true},
++		{"gamma", "delta", "gamma and delta", true},
++		{"alpha", "beta", "beta and alpha", false},
++		{"alpha", "beta", "alpha and alpha", false},
++		{"alpha", "beta", "alpha and", false},
++	} {
++		input := map[string]interface{}{"a": tc.a, "b": tc.b, "c": tc.c}
++		if got := evaluateTemplateStringPartial(t, pq, input); got != tc.matches {
++			t.Errorf("residual query with input %v matched = %t, want %t", input, got, tc.matches)
++		}
++	}
++}
++
++func evaluateTemplateStringPartial(t *testing.T, pq *PartialQueries, input map[string]interface{}) bool {
++	t.Helper()
++
++	options := []func(*Rego){Input(input)}
++	for i, module := range pq.Support {
++		options = append(options, Module(fmt.Sprintf("partial-%d.rego", i), mustFormatModule(t, module, module.RegoVersion())))
++	}
++	matched := false
++	for _, query := range pq.Queries {
++		queryOptions := append(options, Query(mustFormatBody(t, query)))
++		results, err := New(queryOptions...).Eval(context.Background())
++		if err != nil {
++			t.Fatalf("unexpected error evaluating residual source with input %v: %v", input, err)
++		}
++		matched = matched || len(results) > 0
++	}
++	return matched
++}
+diff --git a/v1/rego/partial_template_string_reconstruction_test.go b/v1/rego/partial_template_string_reconstruction_test.go
+new file mode 100644
+--- /dev/null
++++ b/v1/rego/partial_template_string_reconstruction_test.go
+@@ -0,0 +1,260 @@
++//go:build mars_new
++
++package rego
++
++import (
++	"context"
++	"strings"
++	"testing"
++
++	"github.com/open-policy-agent/opa/v1/ast"
++	"github.com/open-policy-agent/opa/v1/format"
++)
++
++func TestPartialReconstructsTemplateStringsInResidualQueries(t *testing.T) {
++	t.Parallel()
++
++	pq, err := New(
++		Query(`$"hello {input.name}" == input.expected`),
++		Unknowns([]string{"input.name", "input.expected"}),
++	).Partial(context.Background())
++	if err != nil {
++		t.Fatalf("unexpected partial evaluation error: %v", err)
++	}
++
++	if len(pq.Queries) == 0 {
++		t.Fatal("expected at least one residual query")
++	}
++
++	foundTemplateString := false
++	for i := range pq.Queries {
++		got := mustFormatBody(t, pq.Queries[i])
++		if strings.Contains(got, "internal.template_string") {
++			t.Fatalf("expected residual query to hide internal builtin but got %s", got)
++		}
++		if strings.Contains(got, `$"hello {input.name}"`) && strings.Contains(got, "input.expected") {
++			foundTemplateString = true
++		}
++	}
++
++	if !foundTemplateString {
++		t.Fatalf("expected reconstructed template string in residual queries but got %#v", pq.Queries)
++	}
++}
++
++func TestPartialReconstructsTemplateStringsInSupportModules(t *testing.T) {
++	t.Parallel()
++
++	mod := `package test
++import rego.v1
++
++msg := $"hello {input.name}"
++
++p if {
++	data.test.msg == input.expected
++}`
++
++	pq, err := New(
++		Query("data.test.p"),
++		Module("test.rego", mod),
++		Unknowns([]string{"input.name", "input.expected"}),
++		DisableInlining([]string{"data.test.msg"}),
++	).Partial(context.Background())
++	if err != nil {
++		t.Fatalf("unexpected partial evaluation error: %v", err)
++	}
++
++	if len(pq.Support) == 0 {
++		t.Fatal("expected at least one support module")
++	}
++
++	foundTemplateString := false
++	for i := range pq.Support {
++		got := mustFormatModule(t, pq.Support[i], pq.Support[i].RegoVersion())
++		if strings.Contains(got, "internal.template_string") {
++			t.Fatalf("expected support module to hide internal builtin but got %s", got)
++		}
++		if strings.Contains(got, `$"hello {input.name}"`) {
++			foundTemplateString = true
++		}
++	}
++
++	if !foundTemplateString {
++		t.Fatalf("expected support modules to contain reconstructed template strings but got %#v", pq.Support)
++	}
++}
++
++func TestPartialResultReconstructsTemplateStringsInGeneratedModules(t *testing.T) {
++	t.Parallel()
++
++	mod := `package test
++import rego.v1
++
++msg := $"hello {input.name}"
++
++p if {
++	data.test.msg == input.expected
++}`
++
++	pr, err := New(
++		Query("data.test.p"),
++		Module("test.rego", mod),
++		Unknowns([]string{"input.name", "input.expected"}),
++		DisableInlining([]string{"data.test.msg"}),
++	).PartialResult(context.Background())
++	if err != nil {
++		t.Fatalf("unexpected partial result error: %v", err)
++	}
++
++	pq, err := pr.Rego(
++		Unknowns([]string{"input.name", "input.expected"}),
++	).Partial(context.Background())
++	if err != nil {
++		t.Fatalf("unexpected partial evaluation error from partial result: %v", err)
++	}
++
++	foundTemplateString := false
++
++	for i := range pq.Queries {
++		formatted := mustFormatBody(t, pq.Queries[i])
++		if strings.Contains(formatted, "internal.template_string") {
++			t.Fatalf("expected partial result residual query to hide internal builtin but got %s", formatted)
++		}
++		if strings.Contains(formatted, `$"hello {input.name}"`) {
++			foundTemplateString = true
++		}
++	}
++
++	for i := range pq.Support {
++		formatted := mustFormatModule(t, pq.Support[i], pq.Support[i].RegoVersion())
++		if strings.Contains(formatted, "internal.template_string") {
++			t.Fatalf("expected partial result support module to hide internal builtin but got %s", formatted)
++		}
++		if strings.Contains(formatted, `$"hello {input.name}"`) {
++			foundTemplateString = true
++		}
++	}
++
++	if !foundTemplateString {
++		t.Fatal("expected partial result to preserve reconstructed template strings through public APIs")
++	}
++}
++
++func TestPartialReconstructsNestedTemplateStrings(t *testing.T) {
++	t.Parallel()
++
++	mod := "package test\nimport rego.v1\np if {\n  x := $`<foo>\n  <bar>{$\"a {input.name} b\"}</bar>\n</foo>`\n  x == input.expected\n}"
++
++	pq, err := New(
++		Query("data.test.p"),
++		Module("test.rego", mod),
++		Unknowns([]string{"input.name", "input.expected"}),
++	).Partial(context.Background())
++	if err != nil {
++		t.Fatalf("unexpected partial evaluation error: %v", err)
++	}
++
++	if len(pq.Queries) == 0 {
++		t.Fatal("expected at least one residual query")
++	}
++
++	foundNestedTemplateString := false
++	for i := range pq.Queries {
++		got := mustFormatBody(t, pq.Queries[i])
++		if strings.Contains(got, "internal.template_string") {
++			t.Fatalf("expected nested residual query to hide internal builtin but got %s", got)
++		}
++		if strings.Contains(got, `{$"a {`) && strings.Contains(got, ` b"}`) {
++			foundNestedTemplateString = true
++		}
++	}
++
++	if !foundNestedTemplateString {
++		t.Fatalf("expected nested residual query to contain reconstructed nested template string but got %#v", pq.Queries)
++	}
++}
++
++func mustFormatBody(t *testing.T, body ast.Body) string {
++	t.Helper()
++
++	bs, err := format.AstWithOpts(body, format.Opts{IgnoreLocations: true, RegoVersion: ast.RegoV1})
++	if err != nil {
++		t.Fatalf("unexpected format error: %v", err)
++	}
++
++	return strings.TrimSpace(string(bs))
++}
++
++func mustFormatModule(t *testing.T, mod *ast.Module, regoVersion ast.RegoVersion) string {
++	t.Helper()
++
++	bs, err := format.AstWithOpts(mod, format.Opts{IgnoreLocations: true, RegoVersion: regoVersion})
++	if err != nil {
++		t.Fatalf("unexpected format error: %v", err)
++	}
++
++	return string(bs)
++}
++
++func TestPartialReconstructsTemplateStringsBodyBoundVar(t *testing.T) {
++	t.Parallel()
++
++	mod := `package test
++import rego.v1
++
++msg := s if {
++	n := input.name
++	s := $"hello {n}"
++}
++
++p if {
++	data.test.msg == input.expected
++}`
++
++	pq, err := New(
++		Query("data.test.p"),
++		Module("test.rego", mod),
++		Unknowns([]string{"input.name", "input.expected"}),
++		DisableInlining([]string{"data.test.msg"}),
++	).Partial(context.Background())
++	if err != nil {
++		t.Fatalf("unexpected partial evaluation error: %v", err)
++	}
++
++	found := false
++
++	for i := range pq.Queries {
++		got := mustFormatBody(t, pq.Queries[i])
++		if strings.Contains(got, "internal.template_string") {
++			t.Fatalf("expected residual query to hide internal builtin but got %s", got)
++		}
++	}
++
++	for i := range pq.Support {
++		got := mustFormatModule(t, pq.Support[i], pq.Support[i].RegoVersion())
++		if strings.Contains(got, "internal.template_string") {
++			t.Fatalf("expected support module to hide internal builtin but got %s", got)
++		}
++		if strings.Contains(got, `$"hello `) {
++			found = true
++		}
++	}
++
++	if !found {
++		t.Fatalf("expected a reconstructed template string in support modules but got %v", pq.Support)
++	}
++
++	for _, tc := range []struct {
++		name, expected string
++		matches       bool
++	}{
++		{"Ada", "hello Ada", true},
++		{"Grace", "hello Grace", true},
++		{"Grace", "hello Ada", false},
++	} {
++		input := map[string]interface{}{"name": tc.name, "expected": tc.expected}
++		if got := evaluateTemplateStringPartial(t, pq, input); got != tc.matches {
++			t.Errorf("residual source with input %v matched = %t, want %t", input, got, tc.matches)
++		}
++	}
++}

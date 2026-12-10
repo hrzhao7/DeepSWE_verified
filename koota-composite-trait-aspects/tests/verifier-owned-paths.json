@@ -1,0 +1,4 @@
+[
+  "packages/core/tests/aspect.test.ts",
+  "test.sh"
+]

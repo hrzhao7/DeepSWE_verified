@@ -1,0 +1,17 @@
+[
+  "alerts/alert_policy_legacy_contract_test.go",
+  "alerts/alert_policy_native_contract_test.go",
+  "alerts/policy_extra_test.go",
+  "alerts/policy_test.go",
+  "config/alert_policy_legacy_contract_test.go",
+  "config/alert_policy_native_contract_test.go",
+  "config/config_test.go",
+  "notifications/alert_policy_legacy_contract_test.go",
+  "notifications/alert_policy_native_contract_test.go",
+  "notifications/webhook_decision_extra_test.go",
+  "notifications/webhook_test.go",
+  "simple/alert_policy_legacy_contract_test.go",
+  "simple/alert_policy_native_contract_test.go",
+  "simple/simple_test.go",
+  "test.sh"
+]

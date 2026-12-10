@@ -1,0 +1,20 @@
+[
+  "pkg/cmd/deterministic_order_test.go",
+  "pkg/cmd/testdata/output/get-manifest-deterministic-order.txt",
+  "pkg/cmd/testdata/output/install-dry-run-deterministic-order.txt",
+  "pkg/cmd/testdata/output/template-deterministic-order-edges.txt",
+  "pkg/cmd/testdata/output/template-deterministic-order.txt",
+  "pkg/cmd/testdata/output/upgrade-dry-run-deterministic-order.txt",
+  "pkg/cmd/testdata/testcharts/deterministic-order-edges/Chart.yaml",
+  "pkg/cmd/testdata/testcharts/deterministic-order-edges/charts/edge-subchart/Chart.yaml",
+  "pkg/cmd/testdata/testcharts/deterministic-order-edges/charts/edge-subchart/templates/00-root.yaml",
+  "pkg/cmd/testdata/testcharts/deterministic-order-edges/charts/edge-subchart/templates/nested/01-nested.yaml",
+  "pkg/cmd/testdata/testcharts/deterministic-order-edges/templates/00-root.yaml",
+  "pkg/cmd/testdata/testcharts/deterministic-order-edges/templates/nested/01-nested.yaml",
+  "pkg/cmd/testdata/testcharts/deterministic-order-edges/templates/z-last.yaml",
+  "pkg/cmd/testdata/testcharts/deterministic-order/Chart.yaml",
+  "pkg/cmd/testdata/testcharts/deterministic-order/templates/00-hook.yaml",
+  "pkg/cmd/testdata/testcharts/deterministic-order/templates/01-resources.yaml",
+  "pkg/cmd/testdata/testcharts/deterministic-order/templates/02-mixed.yaml",
+  "test.sh"
+]

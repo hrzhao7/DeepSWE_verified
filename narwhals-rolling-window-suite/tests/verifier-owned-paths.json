@@ -1,0 +1,7 @@
+[
+  "test.sh",
+  "tests/expr_and_series/rolling_max_test.py",
+  "tests/expr_and_series/rolling_median_test.py",
+  "tests/expr_and_series/rolling_min_test.py",
+  "tests/expr_and_series/rolling_quantile_test.py"
+]

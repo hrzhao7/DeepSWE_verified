@@ -1,0 +1,6 @@
+[
+  "test.sh",
+  "test/extras.test.ts",
+  "test/traversal.test.ts",
+  "ts/test.tsconfig.json"
+]

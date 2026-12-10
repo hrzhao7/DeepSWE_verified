@@ -1,0 +1,14 @@
+{
+  "feature_reports": [
+    "new.xml",
+    "concurrency-1.xml",
+    "concurrency-2.xml",
+    "concurrency-3.xml"
+  ],
+  "required_phases": ["new", "concurrency-1", "concurrency-2", "concurrency-3"],
+  "full_feature_report": "new.xml",
+  "repeated_feature_cases": [
+    "tests.test_mux.TestConcurrency.test_concurrent_open_close",
+    "tests.test_mux.TestFlowControl.test_sender_resumes_after_drain"
+  ]
+}

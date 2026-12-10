@@ -1,0 +1,2091 @@
+diff --git b/analyze_extra_test.go b/analyze_extra_test.go
+new file mode 100644
+index 0000000..b24797e
+--- /dev/null
++++ b/analyze_extra_test.go
+@@ -0,0 +1,203 @@
++//go:build analyze
++
++package participle_test
++
++import (
++	"fmt"
++	"strconv"
++	"strings"
++	"testing"
++
++	require "github.com/alecthomas/assert/v2"
++	"github.com/alecthomas/participle/v2"
++)
++
++// Instruction: "Unreachable (SeverityError): alternative shadowed by earlier one
++// with identical first sets AND identical EBNF snippet." Alternatives that share
++// first tokens but have different EBNF snippets must produce first/first only,
++// never unreachable.
++func TestAnalyzeUnreachableRequiresIdenticalSnippet(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, r.HasType(testConflictFirstFirst),
++		"alternatives sharing a first token must produce a first/first conflict")
++	require.Equal(t, 0, r.ConflictCount(testConflictUnreachable),
++		"alternatives with different EBNF snippets must not be reported as unreachable")
++}
++
++// Instruction: "Merge(*AnalysisReport) *AnalysisReport // combine + deduplicate"
++// and "return new values, never mutate". The merged-in argument must not be
++// modified either.
++func TestAnalyzeMergeDoesNotModifyArgument(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type gClean struct {
++		A string `"a" @Ident`
++		B string `| "b" @Ident`
++	}
++	type gDirty struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	pC, err := participle.Build[gClean]()
++	require.NoError(t, err)
++	rC, err := analyzeParser(pC)
++	require.NoError(t, err)
++
++	pD, err := participle.Build[gDirty]()
++	require.NoError(t, err)
++	rD, err := analyzeParser(pD)
++	require.NoError(t, err)
++	require.True(t, len(rD.Conflicts) > 0)
++	argCount := len(rD.Conflicts)
++
++	_ = rC.Merge(rD)
++	require.Equal(t, argCount, len(rD.Conflicts),
++		"Merge must not modify the report passed as argument")
++}
++
++// Instruction: "FilterByType(ConflictType) *AnalysisReport; FilterWith(...)  //
++// preserves original order". The order requirement covers FilterByType too:
++// its result must be an in-order subsequence of the original report.
++func TestAnalyzeFilterByTypePreservesOriginalOrder(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	first := testConflict{
++		Type: testConflictFirstFirst, Severity: testSeverityWarning, Message: "first conflict",
++		Location: testConflictLocation{TypeName: "Grammar", FieldName: "First"},
++		GrammarSnippet: `"one" | "one"`, Example: "one", Suggestion: "Remove the duplicate alternative",
++	}
++	last := testConflict{
++		Type: testConflictFirstFirst, Severity: testSeverityWarning, Message: "last conflict",
++		Location: testConflictLocation{TypeName: "Grammar", FieldName: "Last"},
++		GrammarSnippet: `"two" | "two"`, Example: "two", Suggestion: "Replace the shared prefix",
++	}
++	publicFields := func(c testConflict) []any {
++		return []any{c.Type, c.Severity, c.Message, c.Location.TypeName, c.Location.FieldName,
++			c.GrammarSnippet, c.Example, c.Suggestion}
++	}
++	r := &testAnalysisReport{Conflicts: []testConflict{
++		first, {Type: testConflictFirstFollow}, last,
++	}}
++	filtered := r.FilterByType(testConflictFirstFirst)
++	require.Equal(t, 2, len(filtered.Conflicts))
++	require.Equal(t, publicFields(first), publicFields(filtered.Conflicts[0]))
++	require.Equal(t, publicFields(last), publicFields(filtered.Conflicts[1]))
++}
++// Instruction: "Analyze() (*AnalysisReport, error) and
++// AnalyzeWithOptions(opts ...AnalysisOption) (*AnalysisReport, error)". Both
++// entry points must be available and return without error.
++func TestAnalyzeAnalyzeMatchesAnalyzeWithOptions(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++		C string `| @Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	_, err = analyzeParser(p)
++	require.NoError(t, err)
++	_, err = analyzeWithOptions(p)
++	require.NoError(t, err)
++}
++
++// Instruction: "When enabled, analysis runs at end of Build(); any conflict
++// (warnings included) returns (nil, error) with \"conflict\" in the message."
++// A grammar whose only conflicts are first/follow warnings must fail StrictMode.
++func TestAnalyzeStrictModeFailsOnFirstFollowWarning(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Prefix string `@Ident?`
++		Value  string `@Ident`
++	}
++	p, err := participle.Build[grammar](strictAnalysisMode())
++	require.Error(t, err, "StrictMode must fail on a first/follow warning")
++	require.True(t, p == nil, "StrictMode must return a nil parser when conflicts are found")
++	require.True(t, strings.Contains(err.Error(), "conflict"),
++		"StrictMode error must contain \"conflict\", got: %q", err.Error())
++}
++
++// Instruction: "ALL string fields non-empty. String(): \"[severity] type at
++// location: message\"". Conflict.String() must match that exact format.
++func TestAnalyzeConflictStringExactFormat(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  "shared"`
++		B string `| "shared"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++	for _, c := range r.Conflicts {
++		expected := fmt.Sprintf("[%s] %s at %s: %s", c.Severity, c.Type, c.Location, c.Message)
++		require.Equal(t, expected, c.String(),
++			"Conflict.String() must be exactly \"[severity] type at location: message\"")
++		// Both alternatives accept exactly the same single literal.
++		requireConflictExample(t, p, c.Example)
++	}
++}
++
++func requireConflictExample[G any](t *testing.T, p *participle.Parser[G], example string) {
++	t.Helper()
++	_, err := p.ParseString("", example)
++	if err != nil {
++		// A diagnostic may quote the input when displaying a single token.
++		if input, unquoteErr := strconv.Unquote(example); unquoteErr == nil {
++			_, err = p.ParseString("", input)
++		}
++	}
++	require.NoError(t, err, "Example must be input that reaches the conflict, got %q", example)
++}
++
++// Instruction: "First/follow (SeverityWarning): ?, *, AND + groups whose first
++// tokens overlap the follow set. Check epsilon on ANY node's first set, not just
++// groups, to propagate through @@ embedding." A repeated group inside an
++// embedded struct must conflict with a same-token follower in the outer struct.
++func TestAnalyzeFirstFollowThroughEmbeddedRepetition(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type inner struct {
++		Items []string `@Ident*`
++	}
++	type outer struct {
++		In   *inner `@@`
++		Last string `@Ident`
++	}
++	p, err := participle.Build[outer]()
++	require.NoError(t, err)
++
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, r.HasType(testConflictFirstFollow),
++		"first/follow must propagate through @@ embedding of a repeated group")
++}
++
++// Instruction: "Lookahead groups suppress detection in their subtree." A
++// lookahead group must not suppress conflicts detected elsewhere in the same
++// grammar.
++func TestAnalyzeLookaheadSuppressionIsSubtreeScoped(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `(?= @Ident "a") "x" @Ident`
++		B string `| @Ident "a"`
++		C string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, r.HasType(testConflictFirstFirst),
++		"a lookahead group must suppress conflicts only within its own subtree; "+
++			"the conflicting alternatives outside it must still be reported")
++}
+diff --git b/analyze_test.go b/analyze_test.go
+new file mode 100644
+index 0000000..45e0fd1
+--- /dev/null
++++ b/analyze_test.go
+@@ -0,0 +1,1605 @@
++//go:build analyze
++
++package participle_test
++
++import (
++	"fmt"
++	"strings"
++	"testing"
++
++	require "github.com/alecthomas/assert/v2"
++	"github.com/alecthomas/participle/v2"
++)
++
++type unionValue interface{ unionValue() }
++
++type unionStringValue struct {
++	Value string `@String`
++}
++
++func (unionStringValue) unionValue() {}
++
++type unionIntValue struct {
++	Value int `@Int`
++}
++
++func (unionIntValue) unionValue() {}
++
++type unionGrammar struct {
++	Value unionValue `@@`
++}
++
++func TestAnalyzeUnambiguousGrammar(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `"a" @Ident`
++		B string `| "b" @Ident`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeFirstFirstConflict(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.True(t, len(report.Conflicts) > 0)
++
++	found := false
++	for _, c := range report.Conflicts {
++		if c.Type == testConflictFirstFirst {
++			found = true
++			require.Equal(t, testSeverityWarning, c.Severity)
++			require.NotEqual(t, "", c.Message)
++			require.NotEqual(t, "", c.Location.TypeName)
++			require.NotEqual(t, "", c.GrammarSnippet)
++		}
++	}
++	require.True(t, found)
++}
++
++func TestAnalyzeFirstFollowConflict(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Prefix string `@Ident?`
++		Value  string `@Ident`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.True(t, len(report.Conflicts) > 0)
++
++	found := false
++	for _, c := range report.Conflicts {
++		if c.Type == testConflictFirstFollow {
++			found = true
++			require.Equal(t, testSeverityWarning, c.Severity)
++		}
++	}
++	require.True(t, found)
++}
++
++func TestAnalyzeUnreachableAlternative(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.True(t, len(report.Conflicts) > 0)
++
++	found := false
++	for _, c := range report.Conflicts {
++		if c.Type == testConflictUnreachable {
++			found = true
++			require.Equal(t, testSeverityError, c.Severity)
++		}
++	}
++	require.True(t, found)
++}
++
++func TestAnalyzeWithUnionTypes(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	parser, err := participle.Build[unionGrammar](
++		participle.Union[unionValue](unionStringValue{}, unionIntValue{}),
++	)
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeComplexGrammar(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type Value struct {
++		Number *float64 `  @Float`
++		Int    *int     `| @Int`
++		String *string  `| @String`
++		Ident  *string  `| @Ident`
++	}
++
++	type Expr struct {
++		Left  *Value  `@@`
++		Op    *string `( @("+" | "-" | "*" | "/")`
++		Right *Value  `  @@ )?`
++	}
++
++	parser, err := participle.Build[Expr]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeDisjunctionInGroup(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Value string `@(Ident | String | Int)`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeSameTokenDifferentLiterals(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  "if" @Ident`
++		B string `| "while" @Ident`
++		C string `| "for" @Ident`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeOptionalGroupConflict(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Prefix string `(@Ident @Ident)?`
++		Value  string `@Ident`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.True(t, len(report.Conflicts) > 0)
++	found := false
++	for _, c := range report.Conflicts {
++		if c.Type == testConflictFirstFollow {
++			found = true
++			require.Equal(t, testSeverityWarning, c.Severity)
++		}
++	}
++	require.True(t, found)
++}
++
++func TestAnalyzeStrictModePassesCleanGrammar(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `"a" @Ident`
++		B string `| "b" @Ident`
++	}
++	_, err := participle.Build[grammar](strictAnalysisMode())
++	require.NoError(t, err)
++}
++
++func TestAnalyzeDeepNesting(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type level3 struct {
++		Value string `@Ident`
++	}
++	type level2 struct {
++		Inner *level3 `@@`
++	}
++	type level1 struct {
++		Inner *level2 `@@`
++	}
++	type grammar struct {
++		Inner *level1 `@@`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeLiteralVsTokenConflict(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Keyword string `  "keyword"`
++		Ident   string `| @Ident`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeRecursiveStructure(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type expr struct {
++		Term string `@Ident`
++		Next *expr  `( "+" @@ )?`
++	}
++	parser, err := participle.Build[expr]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeOptionalWithDistinctFollow(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Prefix string `@Ident?`
++		Value  string `@String`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeRepetitionWithDistinctFollow(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Items []string `@Ident*`
++		End   string   `@String`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeNegationDoesNotCauseConflict(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Value string `!"reserved" @Ident`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeReportErrors(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++
++	errs := report.Errors()
++	require.True(t, len(errs) > 0)
++	for _, c := range errs {
++		require.Equal(t, testSeverityError, c.Severity)
++	}
++}
++
++func TestAnalyzeReportWarnings(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.True(t, len(report.Conflicts) > 0)
++
++	warns := report.Warnings()
++	require.True(t, len(warns) > 0)
++	for _, c := range warns {
++		require.Equal(t, testSeverityWarning, c.Severity)
++	}
++}
++
++func TestAnalyzeFilterByType(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++
++	filtered := report.FilterByType(testConflictFirstFirst)
++	require.True(t, filtered != nil)
++	require.True(t, len(filtered.Conflicts) > 0)
++	for _, c := range filtered.Conflicts {
++		require.Equal(t, testConflictFirstFirst, c.Type)
++	}
++}
++
++func TestAnalyzeFilterByTypeUnreachable(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++
++	filtered := report.FilterByType(testConflictUnreachable)
++	require.True(t, filtered != nil)
++	require.True(t, len(filtered.Conflicts) > 0)
++	for _, c := range filtered.Conflicts {
++		require.Equal(t, testConflictUnreachable, c.Type)
++	}
++}
++
++func TestAnalyzeConflictTypeString(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	require.Equal(t, "first/first", testConflictFirstFirst.String())
++	require.Equal(t, "first/follow", testConflictFirstFollow.String())
++	require.Equal(t, "unreachable", testConflictUnreachable.String())
++}
++
++func TestAnalyzeSeverityString(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	require.Equal(t, "warning", testSeverityWarning.String())
++	require.Equal(t, "error", testSeverityError.String())
++}
++
++func TestAnalyzeStrictModePropagatesError(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	p, err := participle.Build[grammar](strictAnalysisMode())
++	require.Error(t, err)
++	require.True(t, p == nil)
++	require.True(t, strings.Contains(err.Error(), "conflict"))
++}
++
++func TestAnalyzeStrictModeFailsOnWarning(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	_, err := participle.Build[grammar](strictAnalysisMode())
++	require.Error(t, err)
++	require.True(t, strings.Contains(err.Error(), "conflict"))
++}
++
++func TestAnalyzeMixedConflictsSeverities(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++		C string `| @Ident "a"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Errors()) > 0)
++	require.True(t, len(r.Warnings()) > 0)
++}
++
++func TestAnalyzeMultipleUnreachableAlternatives(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident`
++		B string `| @Ident`
++		C string `| @Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	filtered := r.FilterByType(testConflictUnreachable)
++	require.True(t, len(filtered.Conflicts) >= 1)
++	for _, c := range filtered.Conflicts {
++		require.Equal(t, testSeverityError, c.Severity)
++	}
++}
++
++func TestAnalyzeOneOrMoreRepetitionConflict(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Items []string `@Ident+`
++		Last  string   `@Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++	found := false
++	for _, c := range r.Conflicts {
++		if c.Type == testConflictFirstFollow {
++			found = true
++			require.Equal(t, testSeverityWarning, c.Severity)
++		}
++	}
++	require.True(t, found)
++}
++
++func TestAnalyzeUnreachableInNestedStruct(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type inner struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	type grammar struct {
++		Value *inner `@@`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++	found := false
++	for _, c := range r.Conflicts {
++		if c.Type == testConflictUnreachable {
++			found = true
++		}
++	}
++	require.True(t, found)
++}
++
++func TestAnalyzeFilterByTypeDoesNotModifyOriginal(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	originalCount := len(r.Conflicts)
++	_ = r.FilterByType(testConflictFirstFirst)
++	require.Equal(t, originalCount, len(r.Conflicts))
++}
++
++func TestAnalyzeLookaheadAnnotationSuppressesConflict(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Value string `(?= "keyword") @Ident`
++	}
++	parser, err := participle.Build[grammar]()
++	require.NoError(t, err)
++
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(report.Conflicts))
++}
++
++func TestAnalyzeWithOptionsSuppressFirstFirst(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeWithOptions(p, suppressConflictType(testConflictFirstFirst))
++	require.NoError(t, err)
++	for _, c := range r.Conflicts {
++		require.NotEqual(t, testConflictFirstFirst, c.Type)
++	}
++}
++
++func TestAnalyzeWithOptionsSuppressUnreachable(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeWithOptions(p, suppressConflictType(testConflictUnreachable))
++	require.NoError(t, err)
++	for _, c := range r.Conflicts {
++		require.NotEqual(t, testConflictUnreachable, c.Type)
++	}
++}
++
++func TestAnalyzeWithOptionsSuppressAll(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeWithOptions(p, 
++		suppressConflictType(testConflictFirstFirst),
++		suppressConflictType(testConflictFirstFollow),
++		suppressConflictType(testConflictUnreachable),
++	)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(r.Conflicts))
++}
++
++type conflictingUnionValue interface{ conflictingUnionValue() }
++
++type conflictingUnionA struct {
++	Value string `@Ident "a"`
++}
++
++func (conflictingUnionA) conflictingUnionValue() {}
++
++type conflictingUnionB struct {
++	Value string `@Ident "b"`
++}
++
++func (conflictingUnionB) conflictingUnionValue() {}
++
++type conflictingUnionGrammar struct {
++	Value conflictingUnionValue `@@`
++}
++
++func TestAnalyzeUnionMembersWithSameFirstToken(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	parser, err := participle.Build[conflictingUnionGrammar](
++		participle.Union[conflictingUnionValue](conflictingUnionA{}, conflictingUnionB{}),
++	)
++	require.NoError(t, err)
++	report, err := analyzeParser(parser)
++	require.NoError(t, err)
++	found := false
++	for _, c := range report.Conflicts {
++		if c.Type == testConflictFirstFirst {
++			found = true
++		}
++	}
++	require.True(t, found)
++}
++
++func TestAnalyzeReportSummaryWithConflicts(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.False(t, r.IsClean())
++	s := r.Summary()
++	ff := r.ConflictCount(testConflictFirstFirst)
++	ffol := r.ConflictCount(testConflictFirstFollow)
++	ur := r.ConflictCount(testConflictUnreachable)
++	expected := fmt.Sprintf("%d conflict(s): %d first/first, %d first/follow, %d unreachable",
++		len(r.Conflicts), ff, ffol, ur)
++	require.Equal(t, expected, s, "Summary must match exact format")
++}
++
++func TestAnalyzeAllConflictTypesHaveAllFields(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	checkAllFields := func(t *testing.T, r *testAnalysisReport) {
++		t.Helper()
++		for _, c := range r.Conflicts {
++			require.NotEqual(t, "", c.Message, "conflict %s missing Message", c.Type)
++			require.NotEqual(t, "", c.Location.TypeName, "conflict %s missing Location.TypeName", c.Type)
++			require.NotEqual(t, "", c.Location.String(), "conflict %s missing Location.String()", c.Type)
++			require.True(t, len(c.GrammarSnippet) > 3,
++				"GrammarSnippet must be a non-trivial EBNF fragment for %s, got: %q", c.Type, c.GrammarSnippet)
++			require.NotEqual(t, "", c.Example,
++				"Example must be a non-empty token sequence for %s", c.Type)
++			require.True(t, strings.Contains(c.Suggestion, " "),
++				"Suggestion must be a multi-word actionable recommendation for %s, got: %q", c.Type, c.Suggestion)
++		}
++	}
++
++	t.Run("first/first", func(t *testing.T) {
++		defer reportMissingAnalysisAPI(t)
++		type g struct {
++			A string `  @Ident "a"`
++			B string `| @Ident "b"`
++		}
++		p, err := participle.Build[g]()
++		require.NoError(t, err)
++		r, err := analyzeParser(p)
++		require.NoError(t, err)
++		checkAllFields(t, r)
++	})
++
++	t.Run("first/follow", func(t *testing.T) {
++		defer reportMissingAnalysisAPI(t)
++		type g struct {
++			Prefix string `@Ident?`
++			Value  string `@Ident`
++		}
++		p, err := participle.Build[g]()
++		require.NoError(t, err)
++		r, err := analyzeParser(p)
++		require.NoError(t, err)
++		checkAllFields(t, r)
++	})
++
++	t.Run("unreachable", func(t *testing.T) {
++		defer reportMissingAnalysisAPI(t)
++		type g struct {
++			A string `  @Ident`
++			B string `| @Ident`
++		}
++		p, err := participle.Build[g]()
++		require.NoError(t, err)
++		r, err := analyzeParser(p)
++		require.NoError(t, err)
++		checkAllFields(t, r)
++		// The alternatives both accept exactly one identifier.
++		for _, c := range r.Conflicts {
++			requireConflictExample(t, p, c.Example)
++		}
++	})
++}
++
++func TestAnalyzeThreeLevelFirstFollowPropagation(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type innermost struct {
++		Value string `@Ident?`
++	}
++	type middle struct {
++		Inner *innermost `@@`
++	}
++	type outer struct {
++		Mid   *middle `@@`
++		Final string  `@Ident`
++	}
++	p, err := participle.Build[outer]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0,
++		"optional @Ident? embedded two levels deep should conflict with following @Ident")
++	found := false
++	for _, c := range r.Conflicts {
++		if c.Type == testConflictFirstFollow {
++			found = true
++			require.Equal(t, testSeverityWarning, c.Severity)
++			require.NotEqual(t, "", c.Example)
++			require.NotEqual(t, "", c.Suggestion)
++		}
++	}
++	require.True(t, found, "expected first/follow conflict from three-level embedding")
++}
++
++func TestAnalyzeWithOptionsDoesNotAffectStrictMode(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	_, errStrict := participle.Build[grammar](strictAnalysisMode())
++	require.Error(t, errStrict)
++	require.True(t, strings.Contains(errStrict.Error(), "conflict"))
++
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	rSuppressed, err := analyzeWithOptions(p, 
++		suppressConflictType(testConflictFirstFirst),
++		suppressConflictType(testConflictFirstFollow),
++		suppressConflictType(testConflictUnreachable),
++	)
++	require.NoError(t, err)
++	require.True(t, rSuppressed.IsClean())
++
++	rPlain, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.False(t, rPlain.IsClean())
++}
++
++func TestAnalyzeConflictLocationTypeNameSet(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type myGrammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[myGrammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++	for _, c := range r.Conflicts {
++		require.Equal(t, "myGrammar", c.Location.TypeName,
++			"Location.TypeName must equal the Go struct name containing the conflict")
++	}
++}
++
++func TestAnalyzeConflictLocationTypeNameNeverEmpty(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type g1 struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	type g2 struct {
++		Prefix string `@Ident?`
++		Value  string `@Ident`
++	}
++	type g3 struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	for _, tc := range []struct {
++		name string
++		run  func() (*testAnalysisReport, error)
++	}{
++		{"first/first", func() (*testAnalysisReport, error) {
++			p, err := participle.Build[g1]()
++			if err != nil {
++				return nil, err
++			}
++			return analyzeParser(p)
++		}},
++		{"first/follow", func() (*testAnalysisReport, error) {
++			p, err := participle.Build[g2]()
++			if err != nil {
++				return nil, err
++			}
++			return analyzeParser(p)
++		}},
++		{"unreachable", func() (*testAnalysisReport, error) {
++			p, err := participle.Build[g3]()
++			if err != nil {
++				return nil, err
++			}
++			return analyzeParser(p)
++		}},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			defer reportMissingAnalysisAPI(t)
++			r, err := tc.run()
++			require.NoError(t, err)
++			require.True(t, len(r.Conflicts) > 0)
++			for _, c := range r.Conflicts {
++				require.NotEqual(t, "", c.Location.TypeName,
++					"conflict %s must have non-empty Location.TypeName", c.Type)
++			}
++		})
++	}
++}
++
++func TestAnalyzeReportMergeCombinesConflicts(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type gA struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	type gB struct {
++		X string `@Ident?`
++		Y string `@Ident`
++	}
++	pA, err := participle.Build[gA]()
++	require.NoError(t, err)
++	rA, err := analyzeParser(pA)
++	require.NoError(t, err)
++	pB, err := participle.Build[gB]()
++	require.NoError(t, err)
++	rB, err := analyzeParser(pB)
++	require.NoError(t, err)
++
++	require.True(t, len(rA.Conflicts) > 0)
++	require.True(t, len(rB.Conflicts) > 0)
++	merged := rA.Merge(rB)
++	require.True(t, len(merged.Conflicts) >= len(rA.Conflicts),
++		"merged report must contain at least as many conflicts as rA alone")
++	require.True(t, len(merged.Conflicts) >= len(rB.Conflicts),
++		"merged report must contain at least as many conflicts as rB alone")
++}
++
++func TestAnalyzeReportMergeDeduplicates(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++	merged := r.Merge(r)
++	require.Equal(t, len(r.Conflicts), len(merged.Conflicts),
++		"merging a report with itself must not create duplicate conflicts")
++}
++
++func TestAnalyzeReportMergeDoesNotModifyOriginal(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	originalCount := len(r.Conflicts)
++	empty := &testAnalysisReport{}
++	_ = r.Merge(empty)
++	require.Equal(t, originalCount, len(r.Conflicts),
++		"Merge must not modify the original report")
++}
++
++func TestAnalyzeReportFilterWith(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++
++	warnings := r.FilterWith(func(c testConflict) bool {
++		return c.Severity == testSeverityWarning
++	})
++	for _, c := range warnings.Conflicts {
++		require.Equal(t, testSeverityWarning, c.Severity)
++	}
++	errors := r.FilterWith(func(c testConflict) bool {
++		return c.Severity == testSeverityError
++	})
++	for _, c := range errors.Conflicts {
++		require.Equal(t, testSeverityError, c.Severity)
++	}
++	require.Equal(t, len(r.Conflicts), len(warnings.Conflicts)+len(errors.Conflicts))
++}
++
++func TestAnalyzeReportFilterWithDoesNotModifyOriginal(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	originalCount := len(r.Conflicts)
++	_ = r.FilterWith(func(c testConflict) bool { return false })
++	require.Equal(t, originalCount, len(r.Conflicts),
++		"FilterWith must not modify the original report")
++}
++
++func TestAnalyzeReportDedupRemovesDuplicates(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++	doubled := &testAnalysisReport{
++		Conflicts: append(r.Conflicts, r.Conflicts...),
++	}
++	require.Equal(t, 2*len(r.Conflicts), len(doubled.Conflicts))
++	deduped := doubled.Dedup()
++	require.Equal(t, len(r.Conflicts), len(deduped.Conflicts),
++		"Dedup must remove exact duplicate conflicts")
++}
++
++func TestAnalyzeMergeCleanWithDirty(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type gClean struct {
++		A string `"a" @Ident`
++		B string `| "b" @Ident`
++	}
++	type gDirty struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	pC, err := participle.Build[gClean]()
++	require.NoError(t, err)
++	rC, err := analyzeParser(pC)
++	require.NoError(t, err)
++	require.True(t, rC.IsClean())
++
++	pD, err := participle.Build[gDirty]()
++	require.NoError(t, err)
++	rD, err := analyzeParser(pD)
++	require.NoError(t, err)
++	require.False(t, rD.IsClean())
++
++	merged := rC.Merge(rD)
++	require.Equal(t, len(rD.Conflicts), len(merged.Conflicts),
++		"merging clean+dirty should yield only the dirty conflicts")
++}
++
++func TestAnalyzeConflictLocationStringFormat(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	for _, c := range r.Conflicts {
++		s := c.Location.String()
++		require.NotEqual(t, "", s, "Location.String() must not be empty")
++		require.True(t, !strings.HasPrefix(s, ".") && !strings.HasSuffix(s, "."),
++			"Location.String() must not start or end with '.': got %q", s)
++	}
++}
++
++func TestAnalyzeReportString(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.False(t, r.IsClean())
++	s := r.String()
++	require.NotEqual(t, "", s, "String() must not be empty for a dirty report")
++	require.True(t, strings.Contains(s, "\n"), "String() must be multi-line")
++	for _, c := range r.Conflicts {
++		require.True(t, strings.Contains(s, c.Type.String()),
++			"String() must contain conflict type %q, got: %s", c.Type.String(), s)
++		require.True(t, strings.Contains(s, c.Location.String()),
++			"String() must contain conflict location %q, got: %s", c.Location.String(), s)
++	}
++}
++
++func TestAnalyzeReportMergeDeduplicatesByKey(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	loc := testConflictLocation{TypeName: "T", FieldName: "F"}
++	c1 := testConflict{
++		Type:           testConflictFirstFirst,
++		Severity:       testSeverityWarning,
++		Message:        "message one",
++		Location:       loc,
++		GrammarSnippet: "A | A",
++		Example:        "example one",
++		Suggestion:     "suggestion one",
++	}
++	c2 := testConflict{
++		Type:           testConflictFirstFirst,
++		Severity:       testSeverityWarning,
++		Message:        "message two",
++		Location:       loc,
++		GrammarSnippet: "A | A",
++		Example:        "example two",
++		Suggestion:     "suggestion two",
++	}
++	r1 := &testAnalysisReport{Conflicts: []testConflict{c1}}
++	r2 := &testAnalysisReport{Conflicts: []testConflict{c2}}
++	merged := r1.Merge(r2)
++	require.Equal(t, 1, len(merged.Conflicts),
++		"conflicts with identical (Type, Location.String(), GrammarSnippet) must be deduplicated even when other fields differ")
++}
++
++func TestAnalyzeConflictLocationStringWithFieldName(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	loc := testConflictLocation{TypeName: "MyStruct", FieldName: "MyField"}
++	require.Equal(t, "MyStruct.MyField", loc.String(),
++		"String() must return 'TypeName.FieldName' when FieldName is non-empty")
++
++	locNoField := testConflictLocation{TypeName: "MyStruct"}
++	require.Equal(t, "MyStruct", locNoField.String(),
++		"String() must return 'TypeName' when FieldName is empty")
++}
++
++func TestAnalyzeLookaheadSubtreeConflictSuppressed(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type baseline struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	pb, err := participle.Build[baseline]()
++	require.NoError(t, err)
++	rb, err := analyzeParser(pb)
++	require.NoError(t, err)
++	require.True(t, len(rb.Conflicts) > 0,
++		"baseline: @Ident-starting alternatives without lookahead must produce conflicts")
++
++	type withLookahead struct {
++		Value string `(?= @Ident "a" | @Ident "b") @Ident ("a" | "b")`
++	}
++	p, err := participle.Build[withLookahead]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(r.Conflicts),
++		"conflicts inside a lookahead subtree must be suppressed")
++}
++
++func TestAnalyzeZeroOrMoreRepetitionConflict(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Items []string `@Ident*`
++		Last  string   `@Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++	found := false
++	for _, c := range r.Conflicts {
++		if c.Type == testConflictFirstFollow {
++			found = true
++		}
++	}
++	require.True(t, found, "zero-or-more repetition followed by same token must produce first/follow conflict")
++}
++
++func TestAnalyzeDedupDoesNotModifyOriginal(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	doubled := &testAnalysisReport{
++		Conflicts: append(r.Conflicts, r.Conflicts...),
++	}
++	originalLen := len(doubled.Conflicts)
++	_ = doubled.Dedup()
++	require.Equal(t, originalLen, len(doubled.Conflicts),
++		"Dedup must not modify the original report")
++}
++
++func TestAnalyzeFilterByTypeNoMatch(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	filtered := r.FilterByType(testConflictUnreachable)
++	require.True(t, filtered != nil, "FilterByType must return non-nil report even when no conflicts match")
++	require.Equal(t, 0, len(filtered.Conflicts))
++}
++
++func TestAnalyzeMergeEmptyReports(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	r1 := &testAnalysisReport{}
++	r2 := &testAnalysisReport{}
++	merged := r1.Merge(r2)
++	require.True(t, merged != nil)
++	require.True(t, merged.IsClean(), "merging two empty reports must produce a clean report")
++}
++
++func TestAnalyzeReportDedupIdempotent(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	d1 := r.Dedup()
++	d2 := d1.Dedup()
++	require.Equal(t, len(d1.Conflicts), len(d2.Conflicts),
++		"Dedup must be idempotent on an already-unique report")
++}
++
++func TestAnalyzeAnalyzeConsistency(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r1, err := analyzeParser(p)
++	require.NoError(t, err)
++	r2, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.Equal(t, len(r1.Conflicts), len(r2.Conflicts),
++		"Analyze called twice on the same parser must return consistent results")
++}
++
++func TestAnalyzeConflictString(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++	for _, c := range r.Conflicts {
++		s := c.String()
++		require.NotEqual(t, "", s, "Conflict.String() must not be empty")
++		require.True(t, strings.Contains(s, c.Type.String()),
++			"Conflict.String() must contain the conflict type")
++		require.True(t, strings.Contains(s, c.Location.String()),
++			"Conflict.String() must contain the location")
++		require.True(t, strings.Contains(s, "["+c.Severity.String()+"]"),
++			"Conflict.String() must contain '[severity]' brackets, got: %q", s)
++		require.True(t, strings.Contains(s, c.Message),
++			"Conflict.String() must contain the message")
++		require.False(t, strings.Contains(s, "\n"),
++			"Conflict.String() must be a single line (no newline)")
++	}
++}
++
++func TestAnalyzeReportHasType(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, r.HasType(testConflictFirstFirst),
++		"HasType must return true for a type present in the report")
++	require.False(t, r.HasType(testConflictUnreachable),
++		"HasType must return false for a type not present in the report")
++}
++
++func TestAnalyzeErrorsAndWarningsPartition(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++		C string `| @Ident "a"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	errs := r.Errors()
++	warns := r.Warnings()
++	require.Equal(t, len(r.Conflicts), len(errs)+len(warns),
++		"Errors() + Warnings() must partition all conflicts")
++	for _, c := range errs {
++		require.Equal(t, testSeverityError, c.Severity)
++	}
++	for _, c := range warns {
++		require.Equal(t, testSeverityWarning, c.Severity)
++	}
++}
++
++func TestAnalyzeFilterWithPreservesOrder(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++		C string `| @Ident "a"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	all := r.FilterWith(func(c testConflict) bool { return true })
++	require.Equal(t, len(r.Conflicts), len(all.Conflicts))
++	for i, c := range all.Conflicts {
++		require.Equal(t, r.Conflicts[i].Type, c.Type)
++		require.Equal(t, r.Conflicts[i].Message, c.Message)
++	}
++}
++
++func TestAnalyzeSameLiteralConflicts(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  "let" @Ident "=" @Ident`
++		B string `| "let" @Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, r.HasType(testConflictFirstFirst),
++		"same literal prefix on alternatives must conflict")
++}
++
++func TestAnalyzeOptionalLiteralFollowedByIdent(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Prefix string `"prefix"?`
++		Value  string `@Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(r.Conflicts),
++		"optional literal followed by token type must not conflict")
++}
++
++func TestAnalyzeLiteralVsTokenInGroup(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Value string `@("keyword" | Ident)`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.Equal(t, 0, len(r.Conflicts),
++		"literal vs token type alternative inside group must not conflict")
++}
++
++func TestAnalyzeStrictModeWithSuppressStillFails(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	_, err := participle.Build[grammar](strictAnalysisMode())
++	require.Error(t, err, "StrictMode must fail even if AnalyzeWithOptions would suppress")
++}
++
++func TestAnalyzeConflictLocationWithUnion(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	parser, err := participle.Build[conflictingUnionGrammar](
++		participle.Union[conflictingUnionValue](conflictingUnionA{}, conflictingUnionB{}),
++	)
++	require.NoError(t, err)
++	r, err := analyzeParser(parser)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++	for _, c := range r.Conflicts {
++		require.NotEqual(t, "", c.Location.TypeName,
++			"union conflict must have non-empty Location.TypeName")
++		require.NotEqual(t, "", c.Location.String())
++	}
++}
++
++func TestAnalyzeSuppressFirstFollowKeepsOthers(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++		C string `| @Ident?`
++		D string `@Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeWithOptions(p, suppressConflictType(testConflictFirstFollow))
++	require.NoError(t, err)
++	for _, c := range r.Conflicts {
++		require.NotEqual(t, testConflictFirstFollow, c.Type,
++			"suppressed type must not appear in results")
++	}
++	require.True(t, r.HasType(testConflictFirstFirst),
++		"non-suppressed types must still appear")
++}
++
++func TestAnalyzeMultiFieldSequenceConflict(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `@Ident?`
++		B string `@Ident?`
++		C string `@Ident?`
++		D string `@Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0,
++		"multiple sequential optional same-token fields must produce conflicts")
++}
++
++func TestAnalyzeReportMergePreservesNonDuplicates(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type gA struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	type gB struct {
++		A string `  @String "a"`
++		B string `| @String "b"`
++	}
++	pA, err := participle.Build[gA]()
++	require.NoError(t, err)
++	rA, err := analyzeParser(pA)
++	require.NoError(t, err)
++	pB, err := participle.Build[gB]()
++	require.NoError(t, err)
++	rB, err := analyzeParser(pB)
++	require.NoError(t, err)
++	merged := rA.Merge(rB)
++	require.Equal(t, len(rA.Conflicts)+len(rB.Conflicts), len(merged.Conflicts),
++		"merging reports with distinct conflicts must preserve all")
++}
++
++func TestAnalyzeFilterByTypeFirstFollow(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Prefix string `@Ident?`
++		Value  string `@Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	filtered := r.FilterByType(testConflictFirstFollow)
++	require.True(t, len(filtered.Conflicts) > 0)
++	for _, c := range filtered.Conflicts {
++		require.Equal(t, testConflictFirstFollow, c.Type)
++	}
++}
++
++func TestAnalyzeNestedStructLocationPropagation(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type deep struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	type mid struct {
++		D *deep `@@`
++	}
++	type top struct {
++		M *mid `@@`
++	}
++	p, err := participle.Build[top]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++	found := false
++	for _, c := range r.Conflicts {
++		if c.Location.TypeName == "deep" {
++			found = true
++		}
++	}
++	require.True(t, found, "conflict in deeply nested struct must carry inner TypeName 'deep'")
++}
++
++func TestAnalyzeFirstFollowThroughEmbedding(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type inner struct {
++		Prefix string `@Ident?`
++	}
++	type outer struct {
++		Inner *inner `@@`
++		Value string `@Ident`
++	}
++	p, err := participle.Build[outer]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, r.HasType(testConflictFirstFollow),
++		"first/follow must propagate through @@ embedding")
++}
++
++func TestAnalyzeCleanGrammarIsClean(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `"a" @Ident`
++		B string `| "b" @Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, r.IsClean())
++	require.Equal(t, 0, len(r.Errors()))
++	require.Equal(t, 0, len(r.Warnings()))
++	require.Equal(t, "no conflicts detected", r.Summary())
++	s := r.String()
++	require.True(t, len(s) > 0, "String() must be non-empty even when clean")
++	require.True(t, strings.Contains(s, "\n"), "String() must be multi-line even when clean")
++}
++
++func TestAnalyzeFilterWithNoneMatch(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	filtered := r.FilterWith(func(c testConflict) bool { return false })
++	require.True(t, filtered.IsClean())
++}
++
++func TestAnalyzeFilterWithAllMatch(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	filtered := r.FilterWith(func(c testConflict) bool { return true })
++	require.Equal(t, len(r.Conflicts), len(filtered.Conflicts))
++}
++
++func TestAnalyzeDedupSameAsOriginalWhenNoDupes(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "a"`
++		B string `| @Ident "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	deduped := r.Dedup()
++	require.Equal(t, len(r.Conflicts), len(deduped.Conflicts))
++}
++
++func TestAnalyzeHasTypeMatchesConflictCount(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Prefix string `@Ident?`
++		Value  string `@Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	for _, ct := range []testConflictType{
++		testConflictFirstFirst,
++		testConflictFirstFollow,
++		testConflictUnreachable,
++	} {
++		if r.ConflictCount(ct) > 0 {
++			require.True(t, r.HasType(ct))
++		} else {
++			require.False(t, r.HasType(ct))
++		}
++	}
++}
++
++func TestAnalyzeSameTokenTypeDifferentFieldsConflict(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @String "a"`
++		B string `| @String "b"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, r.HasType(testConflictFirstFirst),
++		"same token type in alternatives should cause first/first conflict")
++}
++
++func TestAnalyzeUnreachableHasSeverityError(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	for _, c := range r.Conflicts {
++		if c.Type == testConflictUnreachable {
++			require.Equal(t, testSeverityError, c.Severity,
++				"unreachable conflicts must have SeverityError")
++		}
++	}
++}
++
++func TestAnalyzeFirstFirstHasSeverityWarning(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident "x"`
++		B string `| @Ident "y"`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	require.True(t, len(r.Conflicts) > 0)
++	for _, c := range r.Conflicts {
++		if c.Type == testConflictFirstFirst {
++			require.Equal(t, testSeverityWarning, c.Severity,
++				"first/first conflicts must have SeverityWarning")
++		}
++	}
++}
++
++func TestAnalyzeWithOptionsSuppressFirstFollow(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		Prefix string `@Ident?`
++		Value  string `@Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeWithOptions(p, suppressConflictType(testConflictFirstFollow))
++	require.NoError(t, err)
++	for _, c := range r.Conflicts {
++		require.NotEqual(t, testConflictFirstFollow, c.Type,
++			"suppressed conflict type should not appear")
++	}
++}
++
++func TestAnalyzeChainedFilterAndCount(t *testing.T) {
++	defer reportMissingAnalysisAPI(t)
++	type grammar struct {
++		A string `  @Ident`
++		B string `| @Ident`
++	}
++	p, err := participle.Build[grammar]()
++	require.NoError(t, err)
++	r, err := analyzeParser(p)
++	require.NoError(t, err)
++	total := 0
++	for _, ct := range []testConflictType{
++		testConflictFirstFirst,
++		testConflictFirstFollow,
++		testConflictUnreachable,
++	} {
++		filtered := r.FilterByType(ct)
++		require.Equal(t, r.ConflictCount(ct), len(filtered.Conflicts))
++		total += len(filtered.Conflicts)
++	}
++	require.Equal(t, len(r.Conflicts), total,
++		"sum of per-type counts must equal total conflicts")
++}
+diff --git b/test.sh b/test.sh
+new file mode 100755
+index 0000000..7912c89
+--- /dev/null
++++ b/test.sh
+@@ -0,0 +1,85 @@
++#!/bin/bash
++set -e
++
++check_analyze_api() {
++  local dir
++  dir=$(TMPDIR="$PWD" mktemp -d _analyzecheck.XXXXXX)
++  trap 'rm -rf "$dir"' RETURN
++
++  cat >"$dir/main.go" <<'EOF'
++package main
++
++import "github.com/alecthomas/participle/v2"
++
++type grammar struct{}
++
++func main() {
++  var parser *participle.Parser[grammar]
++  _, _ = parser.Analyze()
++  _, _ = parser.AnalyzeWithOptions()
++  var _ participle.AnalysisReport
++  var _ participle.Conflict
++  var _ participle.ConflictLocation
++  _ = participle.StrictMode
++  _ = participle.SuppressConflictType
++  _ = participle.ConflictFirstFirst
++  _ = participle.ConflictFirstFollow
++  _ = participle.ConflictUnreachable
++  _ = participle.SeverityWarning
++  _ = participle.SeverityError
++}
++EOF
++
++  if [ "$1" = "without-tag" ]; then
++    if go build -o "$dir/out" "./$(basename "$dir")" >/dev/null 2>&1; then
++      echo "ERROR: analyze API should not be available without -tags analyze"
++      exit 1
++    fi
++    return
++  fi
++
++  if ! go build -tags analyze -o "$dir/out" "./$(basename "$dir")" >/dev/null 2>&1; then
++    echo "ERROR: analyze API should compile with -tags analyze"
++    exit 1
++  fi
++}
++
++check_strictmode_no_tag() {
++  local dir
++  dir=$(TMPDIR="$PWD" mktemp -d _strictcheck.XXXXXX)
++  trap 'rm -rf "$dir"' RETURN
++
++  cat >"$dir/main.go" <<'EOF'
++package main
++
++import "github.com/alecthomas/participle/v2"
++
++type grammar struct{}
++
++func main() {
++  _, _ = participle.Build[grammar](participle.StrictMode())
++}
++EOF
++
++  if ! go build -o "$dir/out" "./$(basename "$dir")" >/dev/null 2>&1; then
++    echo "ERROR: StrictMode must be available without -tags analyze"
++    exit 1
++  fi
++}
++
++case "$1" in
++  base)
++    go test $(go list ./... | grep -v 'github.com/alecthomas/participle/v2/lexer/internal/conformance')
++    check_analyze_api without-tag
++    ;;
++  new)
++    check_analyze_api without-tag
++    check_analyze_api with-tag
++    check_strictmode_no_tag
++    go test -tags analyze . -run 'TestAnalyze'
++    ;;
++  *)
++    echo "Usage: ./test.sh {base|new}"
++    exit 1
++    ;;
++esac
+diff --git a/analyze_run_contract_test.go b/analyze_run_contract_test.go
+new file mode 100644
+--- /dev/null
++++ b/analyze_run_contract_test.go
+@@ -0,0 +1,19 @@
++//go:build analyze
++
++package participle_test
++
++import "testing"
++
++type analysisAPIUnavailable string
++
++func reportMissingAnalysisAPI(t *testing.T) {
++    t.Helper()
++    failure := recover()
++    if failure == nil {
++        return
++    }
++    if api, ok := failure.(analysisAPIUnavailable); ok {
++        t.Fatalf("required grammar analysis API unavailable: %s", api)
++    }
++    panic(failure)
++}
+diff --git a/analyze_native_contract_test.go b/analyze_native_contract_test.go
+new file mode 100644
+--- /dev/null
++++ b/analyze_native_contract_test.go
+@@ -0,0 +1,34 @@
++//go:build analyze && !participle_legacy_contract
++
++package participle_test
++
++import "github.com/alecthomas/participle/v2"
++
++var strictAnalysisMode = participle.StrictMode
++var suppressConflictType = participle.SuppressConflictType
++
++func analyzeParser[G any](parser *participle.Parser[G]) (*testAnalysisReport, error) {
++    return parser.Analyze()
++}
++
++func analyzeWithOptions[G any](parser *participle.Parser[G], options ...testAnalysisOption) (*testAnalysisReport, error) {
++    return parser.AnalyzeWithOptions(options...)
++}
++
++type testConflictType = participle.ConflictType
++type testSeverity = participle.Severity
++type testConflict = participle.Conflict
++type testAnalysisReport = participle.AnalysisReport
++type testConflictLocation = participle.ConflictLocation
++type testAnalysisOption = participle.AnalysisOption
++
++const (
++    testConflictFirstFirst = participle.ConflictFirstFirst
++    testConflictFirstFollow = participle.ConflictFirstFollow
++    testConflictUnreachable = participle.ConflictUnreachable
++)
++
++const (
++    testSeverityWarning = participle.SeverityWarning
++    testSeverityError = participle.SeverityError
++)
+diff --git a/analyze_legacy_contract_test.go b/analyze_legacy_contract_test.go
+new file mode 100644
+--- /dev/null
++++ b/analyze_legacy_contract_test.go
+@@ -0,0 +1,112 @@
++//go:build analyze && participle_legacy_contract
++
++package participle_test
++
++import "github.com/alecthomas/participle/v2"
++
++func strictAnalysisMode() participle.Option {
++    panic(analysisAPIUnavailable("StrictMode"))
++}
++
++func suppressConflictType(_ testConflictType) testAnalysisOption {
++    panic(analysisAPIUnavailable("SuppressConflictType"))
++}
++
++func analyzeParser[G any](_ *participle.Parser[G]) (*testAnalysisReport, error) {
++    panic(analysisAPIUnavailable("Parser.Analyze"))
++}
++
++func analyzeWithOptions[G any](_ *participle.Parser[G], _ ...testAnalysisOption) (*testAnalysisReport, error) {
++    panic(analysisAPIUnavailable("Parser.AnalyzeWithOptions"))
++}
++
++type testConflictType int
++type testSeverity int
++type testConflict struct {
++    Type testConflictType
++    Severity testSeverity
++    Message string
++    Location testConflictLocation
++    GrammarSnippet string
++    Example string
++    Suggestion string
++}
++type testAnalysisReport struct {
++    Conflicts []testConflict
++}
++type testConflictLocation struct {
++    TypeName string
++    FieldName string
++}
++type testAnalysisOption func()
++
++const (
++    testConflictFirstFirst testConflictType = iota + 1
++    testConflictFirstFollow
++    testConflictUnreachable
++)
++
++const (
++    testSeverityWarning testSeverity = iota + 1
++    testSeverityError
++)
++
++func (testConflictType) String() string {
++    panic(analysisAPIUnavailable("ConflictType.String"))
++}
++
++func (testSeverity) String() string {
++    panic(analysisAPIUnavailable("Severity.String"))
++}
++
++func (testConflict) String() string {
++    panic(analysisAPIUnavailable("Conflict.String"))
++}
++
++func (*testAnalysisReport) String() string {
++    panic(analysisAPIUnavailable("AnalysisReport.String"))
++}
++
++func (*testAnalysisReport) Errors() []testConflict {
++    panic(analysisAPIUnavailable("AnalysisReport.Errors"))
++}
++
++func (*testAnalysisReport) Warnings() []testConflict {
++    panic(analysisAPIUnavailable("AnalysisReport.Warnings"))
++}
++
++func (*testAnalysisReport) FilterByType(t testConflictType) *testAnalysisReport {
++    panic(analysisAPIUnavailable("AnalysisReport.FilterByType"))
++}
++
++func (*testAnalysisReport) ConflictCount(t testConflictType) int {
++    panic(analysisAPIUnavailable("AnalysisReport.ConflictCount"))
++}
++
++func (*testAnalysisReport) IsClean() bool {
++    panic(analysisAPIUnavailable("AnalysisReport.IsClean"))
++}
++
++func (*testAnalysisReport) HasType(t testConflictType) bool {
++    panic(analysisAPIUnavailable("AnalysisReport.HasType"))
++}
++
++func (*testAnalysisReport) Summary() string {
++    panic(analysisAPIUnavailable("AnalysisReport.Summary"))
++}
++
++func (*testAnalysisReport) Merge(other *testAnalysisReport) *testAnalysisReport {
++    panic(analysisAPIUnavailable("AnalysisReport.Merge"))
++}
++
++func (*testAnalysisReport) FilterWith(predicate func(testConflict) bool) *testAnalysisReport {
++    panic(analysisAPIUnavailable("AnalysisReport.FilterWith"))
++}
++
++func (*testAnalysisReport) Dedup() *testAnalysisReport {
++    panic(analysisAPIUnavailable("AnalysisReport.Dedup"))
++}
++
++func (testConflictLocation) String() string {
++    panic(analysisAPIUnavailable("ConflictLocation.String"))
++}

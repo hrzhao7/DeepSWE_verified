@@ -1,0 +1,899 @@
+diff --git b/test.sh b/test.sh
+new file mode 100755
+index 0000000..129b043
+--- /dev/null
++++ b/test.sh
+@@ -0,0 +1,17 @@
++#!/bin/bash
++set -e
++
++case "$1" in
++  base)
++    go test -v ./vm -run '^Test' -count=1
++    go test -v ./env -count=1
++    ;;
++  new)
++    "$(go env GOPATH)/bin/goyacc" -o parser/parser.go parser/parser.go.y
++    go test -v -tags=typed_bindings ./vm -run '^TestTypedBindings' -count=1
++    ;;
++  *)
++    echo "Usage: ./test.sh {base|new}"
++    exit 1
++    ;;
++esac
+diff --git b/vm/typed_bindings_cases_test.go b/vm/typed_bindings_cases_test.go
+new file mode 100644
+index 0000000..7dadd14
+--- /dev/null
++++ b/vm/typed_bindings_cases_test.go
+@@ -0,0 +1,197 @@
++//go:build typed_bindings
++
++package vm
++
++import (
++	"context"
++	"fmt"
++	"reflect"
++	"strings"
++	"testing"
++
++	"github.com/mattn/anko/env"
++)
++
++// caseErrorContainsAll returns a RunErrorFunc checking that the error message
++// contains every given substring.
++func caseErrorContainsAll(values ...string) *func(*testing.T, error) {
++	f := func(t *testing.T, err error) {
++		t.Helper()
++		if err == nil {
++			t.Fatal("expected error, got nil")
++		}
++		for _, value := range values {
++			if !strings.Contains(err.Error(), value) {
++				t.Fatalf("error %q did not contain %q", err.Error(), value)
++			}
++		}
++	}
++	return &f
++}
++
++// caseTypeErrorContains checks the error contains the literal "type error",
++// the variable name, the source type and the declared target type.
++func caseTypeErrorContains(name string, source string, target string) *func(*testing.T, error) {
++	return caseErrorContainsAll("type error", name, source, target)
++}
++
++// caseStringerValue satisfies fmt.Stringer and is used as an Input value.
++type caseStringerValue struct{}
++
++func (caseStringerValue) String() string { return "case-stringer" }
++
++// Clause: "No implicit type conversion is performed." together with
++// "Anko numeric literals are int64 and float64 by default."
++// The int64 literal 1 must not be implicitly converted to float64.
++func TestTypedBindingsNoImplicitConversionDeclaration(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var f: float64 = 1`, RunErrorFunc: caseTypeErrorContains("f", "int64", "float64")},
++		{Script: `var i: int32 = 1`, RunErrorFunc: caseTypeErrorContains("i", "int64", "int32")},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++// Clause: "No implicit type conversion is performed."
++// The float64 literal 1.5 must not be implicitly converted to int64.
++func TestTypedBindingsNoImplicitConversionAssignment(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var x: int64 = 10; x = 1.5`, RunErrorFunc: caseTypeErrorContains("x", "float64", "int64")},
++		{Script: `var f: float64 = 1.5; f = 2`, RunErrorFunc: caseTypeErrorContains("f", "int64", "float64")},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++// Clause: "Interface-typed variables accept any value that satisfies the
++// interface." A non-empty interface type accepts a value implementing it and
++// rejects one that does not.
++func TestTypedBindingsInterfaceSatisfaction(t *testing.T) {
++	t.Parallel()
++
++	stringerType := reflect.TypeOf((*fmt.Stringer)(nil)).Elem()
++
++	tests := []Test{
++		{
++			Script:    `var x: stringer = s; x.String()`,
++			Types:     map[string]interface{}{"stringer": stringerType},
++			Input:     map[string]interface{}{"s": caseStringerValue{}},
++			RunOutput: "case-stringer",
++		},
++		{
++			Script:       `var x: stringer = 10`,
++			Types:        map[string]interface{}{"stringer": stringerType},
++			RunErrorFunc: caseTypeErrorContains("x", "int64", "fmt.Stringer"),
++		},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++// Clause: "Each var declaration creates a new binding that does not inherit
++// any existing constraint." Redeclaring with a typed declaration replaces the
++// constraint of the previous binding, in both directions.
++func TestTypedBindingsNewBindingNoInheritedConstraint(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var x = 5; var x: int64 = 6; x = "bad"`, RunErrorFunc: caseTypeErrorContains("x", "string", "int64")},
++		{Script: `var x: int64 = 1; var x: string = "a"; x = 5`, RunErrorFunc: caseTypeErrorContains("x", "int64", "string")},
++		{Script: `var x: int64 = 1; var x: string = "a"; x = "b"; x`, RunOutput: "b"},
++		{Script: `var x: int64 = 1; var x: string; x`, RunOutput: ""},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++// Clauses: "When TypedBindings is disabled, typed declaration syntax still
++// parses and executes" and "Typed declarations without initial values are
++// initialized to the Go zero value for that type."
++func TestTypedBindingsDisabledOptionZeroValue(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var x: int64; x`, RunOutput: int64(0)},
++		{Script: `var s: string; s`, RunOutput: ""},
++	}
++
++	runTests(t, tests, nil, &Options{Debug: true})
++}
++
++// Clause: "When TypedBindings is disabled ... constraint enforcement is not
++// applied and assignments behave dynamically." Declaration-time and
++// assignment-time mismatches and nil to a primitive must all execute.
++func TestTypedBindingsDisabledOptionDynamicValues(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var x: int64 = "hello"; x`, RunOutput: "hello"},
++		{Script: `var a, b: int64 = 1, "two"; b`, RunOutput: "two"},
++		{Script: `var x: int64 = nil; x`, RunOutput: nil},
++	}
++
++	runTests(t, tests, nil, &Options{Debug: true})
++}
++
++// Clause: "Declaring an unknown type must return an error containing
++// 'unknown type' or 'undefined type'." The declaration without an initial
++// value must fail the same way.
++func TestTypedBindingsUnknownTypeNoInitializer(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var x: MissingType`, RunErrorFunc: errorContainsOneOf("unknown type", "undefined type")},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++// Clause: "For type-mismatch ... errors, the message must contain ... the
++// source type". When a typed multi-name declaration fans out a slice, the
++// source type of the offending element must be reported, not the type of the
++// interface holding it.
++func TestTypedBindingsFanOutErrorSourceType(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var a, b: int64 = 0, 0; a, b = [1, "bad"]`, RunErrorFunc: caseTypeErrorContains("b", "string", "int64")},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++// Clause: "Nil assignment to primitive types (int, string, bool, float, rune,
++// byte) produces an error." The remaining listed primitives must fail the same
++// way, with source type <nil> and the reflected target type name.
++func TestTypedBindingsNilAssignmentOtherPrimitives(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var x: byte = nil`, RunErrorFunc: caseTypeErrorContains("x", "<nil>", "uint8")},
++		{Script: `var x: float32 = nil`, RunErrorFunc: caseTypeErrorContains("x", "<nil>", "float32")},
++		{Script: `var x: int = nil`, RunErrorFunc: caseTypeErrorContains("x", "<nil>", "int")},
++		{Script: `var x: uint = nil`, RunErrorFunc: caseTypeErrorContains("x", "<nil>", "uint")},
++		{Script: `var x: byte; x = nil`, RunErrorFunc: caseTypeErrorContains("x", "<nil>", "uint8")},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++// Keep the direct API contract of ExecuteContext under the option enabled:
++// the error is returned and the value is nil.
++func TestTypedBindingsExecuteContextUnknownTypeDisabled(t *testing.T) {
++	t.Parallel()
++
++	e := env.NewEnv()
++	_, err := ExecuteContext(context.Background(), e, &Options{Debug: true}, `var x: MissingType = 1`)
++	if err == nil {
++		t.Fatal("expected error, got nil")
++	}
++	if !strings.Contains(err.Error(), "undefined type") && !strings.Contains(err.Error(), "unknown type") {
++		t.Fatalf("error %q did not contain undefined type or unknown type", err.Error())
++	}
++}
+diff --git a/vm/typed_bindings_test.go b/vm/typed_bindings_test.go
+new file mode 100644
+--- /dev/null
++++ b/vm/typed_bindings_test.go
+@@ -0,0 +1,668 @@
++//go:build typed_bindings
++
++package vm
++
++import (
++	"context"
++	"reflect"
++	"strings"
++	"testing"
++
++	"github.com/mattn/anko/env"
++)
++
++func typedRunOptions() *Options {
++	options := &Options{Debug: true}
++	// The flag does not exist in the legacy VM. On that version, run
++	// the same script so each case exercises its legacy parse behavior.
++	flag := reflect.ValueOf(options).Elem().FieldByName("TypedBindings")
++	if flag.IsValid() && flag.Kind() == reflect.Bool {
++		flag.SetBool(true)
++	}
++	return options
++}
++
++func errorContainsAny(t *testing.T, err error, values ...string) {
++	t.Helper()
++	if err == nil {
++		t.Fatal("expected error, got nil")
++	}
++	for _, value := range values {
++		if strings.Contains(err.Error(), value) {
++			return
++		}
++	}
++	t.Fatalf("error %q did not contain any of %v", err.Error(), values)
++}
++
++func errorContainsAll(values ...string) *func(*testing.T, error) {
++	f := func(t *testing.T, err error) {
++		t.Helper()
++		if err == nil {
++			t.Fatal("expected error, got nil")
++		}
++		for _, value := range values {
++			if !strings.Contains(err.Error(), value) {
++				t.Fatalf("error %q did not contain %q", err.Error(), value)
++			}
++		}
++	}
++	return &f
++}
++
++func typeErrorContains(name string, source string, target string) *func(*testing.T, error) {
++	return errorContainsAll("type error", name, source, target)
++}
++
++func errorContainsOneOf(values ...string) *func(*testing.T, error) {
++	f := func(t *testing.T, err error) {
++		t.Helper()
++		errorContainsAny(t, err, values...)
++	}
++	return &f
++}
++
++func TestTypedBindingsDeclarations(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var x: int64 = 10; x`, RunOutput: int64(10)},
++		{Script: `var s: string = "hello"; s`, RunOutput: "hello"},
++		{Script: `var b: bool = true; b`, RunOutput: true},
++		{Script: `var x: int64; x`, RunOutput: int64(0)},
++		{Script: `var s: string; s`, RunOutput: ""},
++		{Script: `var b: bool; b`, RunOutput: false},
++		{Script: `var x: float64; x`, RunOutput: float64(0)},
++		{Script: `var r: rune; r`, RunOutput: rune(0)},
++		{Script: `var by: byte; by`, RunOutput: byte(0)},
++		{Script: `var i: int32; i`, RunOutput: int32(0)},
++		{Script: `var u: uint64; u`, RunOutput: uint64(0)},
++		{Script: `var f: float32; f`, RunOutput: float32(0)},
++		{Script: `var x: int64 = "hello"`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `var s: string = 10`, RunErrorFunc: typeErrorContains("s", "int64", "string")},
++		{Script: `var x: int64 = 10; x = 20; x`, RunOutput: int64(20)},
++		{Script: `var x: int64 = 10; x = "hello"`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `var x: int64; x = 42; x`, RunOutput: int64(42)},
++		{Script: `var x: int64; x = "invalid"`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `var a, b: int64 = 1, 2; a + b`, RunOutput: int64(3)},
++		{Script: `var a, b: int64 = 1, "hello"`, RunErrorFunc: typeErrorContains("b", "string", "int64")},
++		{Script: `var x = 10; x = "hello"; x`, RunOutput: "hello"},
++		{Script: `var x: int64 = 10; _ = "anything"; x`, RunOutput: int64(10)},
++		{Script: `var x: int64 = 10; x++; x`, RunOutput: int64(11)},
++		{Script: `var x: int64 = 10; x--; x`, RunOutput: int64(9)},
++		{Script: `var x: int64 = 10; x += 5; x`, RunOutput: int64(15)},
++		{Script: `var x: int64 = 10; x -= 3; x`, RunOutput: int64(7)},
++		{Script: `var x: int64 = 10; x *= 2; x`, RunOutput: int64(20)},
++		{Script: `var x: float64 = 10.0; x /= 2; x`, RunOutput: float64(5)},
++		{Script: `var s: string = "hello"; s += " world"; s`, RunOutput: "hello world"},
++		{Script: `var x: int64 = 1; var x = "shadow"; x`, RunOutput: "shadow"},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++func TestTypedBindingsNilRules(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var x: interface = nil; x == nil`, RunOutput: true},
++		{Script: `var x: []int64 = nil; x == nil`, RunOutput: true},
++		{Script: `var x: map[string]int64 = nil; x == nil`, RunOutput: true},
++		{Script: `var x: *int64 = nil; x == nil`, RunOutput: true},
++		{Script: `var x: chan int64 = nil; x == nil`, RunOutput: true},
++		{Script: `var x: []int64; x = nil; x == nil`, RunOutput: true},
++		{Script: `var x: map[string]int64; x = nil; x == nil`, RunOutput: true},
++		{Script: `var x: *int64; x = nil; x == nil`, RunOutput: true},
++		{Script: `var x: chan int64; x = nil; x == nil`, RunOutput: true},
++		{Script: `var x: interface = 10; x = "hello"; x`, RunOutput: "hello"},
++		{Script: `var x: int64 = nil`, RunErrorFunc: typeErrorContains("x", "<nil>", "int64")},
++		{Script: `var x: string = nil`, RunErrorFunc: typeErrorContains("x", "<nil>", "string")},
++		{Script: `var x: bool = nil`, RunErrorFunc: typeErrorContains("x", "<nil>", "bool")},
++		{Script: `var x: float64 = nil`, RunErrorFunc: typeErrorContains("x", "<nil>", "float64")},
++		{Script: `var x: rune = nil`, RunErrorFunc: typeErrorContains("x", "<nil>", "int32")},
++		{Script: `var x: int64 = 10; x = nil`, RunErrorFunc: typeErrorContains("x", "<nil>", "int64")},
++		{Script: `var x: string = "a"; x = nil`, RunErrorFunc: typeErrorContains("x", "<nil>", "string")},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++func TestTypedBindingsScopeAndControlFlow(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `
++			var x: int64 = 10
++			func foo() { x = 42 }
++			foo()
++			x
++		`, RunOutput: int64(42)},
++		{Script: `
++			var x: int64 = 10
++			func foo() { x = "hello" }
++			foo()
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var x: int64 = 10
++			func foo() { var x = "hello"; x = "world" }
++			foo()
++			x
++		`, RunOutput: int64(10)},
++		{Script: `
++			var result: int64 = 0
++			func outer() {
++				func inner() { result = 42 }
++				inner()
++			}
++			outer()
++			result
++		`, RunOutput: int64(42)},
++		{Script: `
++			var result: int64 = 0
++			func outer() {
++				func inner() { result = "invalid" }
++				inner()
++			}
++			outer()
++		`, RunErrorFunc: typeErrorContains("result", "string", "int64")},
++		{Script: `
++			var x: int64 = 10
++			func() { x = "invalid" }()
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var sum: int64 = 0
++			for i in [1,2,3] { sum = sum + i }
++			sum
++		`, RunOutput: int64(6)},
++		{Script: `
++			var x: int64 = 0
++			for i in [1,2,3] { x = "invalid" }
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var x: int64 = 10
++			if true { x = "invalid" }
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var x: int64 = 10
++			if false { x = 20 } else { x = "invalid" }
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var x: int64 = 10
++			switch 1 {
++			case 1:
++				x = "invalid"
++			}
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var x: int64 = 10
++			func foo() { x = 20; return }
++			foo()
++			x
++		`, RunOutput: int64(20)},
++		{Script: `
++			var x: int64 = 1
++			func level1() {
++				func level2() {
++					func level3() { x = 100 }
++					level3()
++				}
++				level2()
++			}
++			level1()
++			x
++		`, RunOutput: int64(100)},
++		{Script: `
++			var x: int64 = 1
++			func level1() {
++				func level2() {
++					func level3() { x = "invalid" }
++					level3()
++				}
++				level2()
++			}
++			level1()
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var sum: int64 = 0
++			for i = 0; i < 5; i++ { sum = sum + 1 }
++			sum
++		`, RunOutput: int64(5)},
++		{Script: `
++			var sum: int64 = 0
++			for i = 0; i < 3; i++ { sum = "invalid" }
++		`, RunErrorFunc: typeErrorContains("sum", "string", "int64")},
++		{Script: `
++			var count: int64 = 0
++			for count < 3 { count++ }
++			count
++		`, RunOutput: int64(3)},
++		{Script: `
++			var count: int64 = 0
++			for count < 3 { count = "invalid" }
++		`, RunErrorFunc: typeErrorContains("count", "string", "int64")},
++		{Script: `
++			var acc: int64 = 0
++			for i in [1,2] {
++				for j in [3,4] {
++					acc = acc + 1
++				}
++			}
++			acc
++		`, RunOutput: int64(4)},
++		{Script: `
++			var acc: int64 = 0
++			for i in [1,2] {
++				for j in [3,4] {
++					acc = "invalid"
++				}
++			}
++		`, RunErrorFunc: typeErrorContains("acc", "string", "int64")},
++		{Script: `
++			module m {
++				var x: int64 = 10
++				x = "invalid"
++			}
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var x: int64 = 10
++			try {
++				throw "e"
++			} catch e {
++				x = "invalid"
++			}
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var x: int64 = 10
++			for i = 0; i < 10; i++ {
++				if i == 3 {
++					break
++				}
++				x = x + 1
++			}
++			x
++		`, RunOutput: int64(13)},
++		{Script: `
++			var x: int64 = 0
++			for i = 0; i < 5; i++ {
++				if i % 2 == 0 {
++					continue
++				}
++				x = x + 1
++			}
++			x
++		`, RunOutput: int64(2)},
++		{Script: `
++			var x: int64 = 10
++			switch 2 {
++			case 1:
++				x = 20
++			case 2:
++				x = 30
++			default:
++				x = 40
++			}
++			x
++		`, RunOutput: int64(30)},
++		{Script: `
++			var x: int64 = 10
++			switch 3 {
++			case 1:
++				x = 20
++			default:
++				x = 40
++			}
++			x
++		`, RunOutput: int64(40)},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++func TestTypedBindingsAdditionalRepresentativeFlows(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `
++			var total: int64 = 0
++			func add(v) { total = total + v }
++			add(1)
++			add(2)
++			add(3)
++			total
++		`, RunOutput: int64(6)},
++		{Script: `
++			var total: int64 = 0
++			func add(v) { total = v }
++			add("bad")
++		`, RunErrorFunc: typeErrorContains("total", "string", "int64")},
++		{Script: `
++			var x: int64 = 10
++			func update() {
++				var x = "inner"
++				x = "another"
++			}
++			update()
++			x
++		`, RunOutput: int64(10)},
++		{Script: `
++			var x: int64 = 10
++			func update() {
++				x = 15
++			}
++			update()
++			x
++		`, RunOutput: int64(15)},
++		{Script: `
++			var x: int64 = 10
++			func update() {
++				x = "bad"
++			}
++			update()
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var a: int64 = 1
++			var b: int64 = 2
++			b = a
++			b
++		`, RunOutput: int64(1)},
++		{Script: `
++			var a: int64 = 1
++			var b: string = "2"
++			a = b
++		`, RunErrorFunc: typeErrorContains("a", "string", "int64")},
++		{Script: `
++			var result: int64 = 0
++			f = func() { result = 10 }
++			g = func() { result = 20 }
++			f()
++			g()
++			result
++		`, RunOutput: int64(20)},
++		{Script: `
++			var result: int64 = 0
++			f = func() { result = "bad" }
++			f()
++		`, RunErrorFunc: typeErrorContains("result", "string", "int64")},
++		{Script: `
++			var x: int64 = 1
++			if x > 10 {
++				x = 100
++			} else if x > 5 {
++				x = 50
++			} else {
++				x = 5
++			}
++			x
++		`, RunOutput: int64(5)},
++		{Script: `
++			var x: int64 = 1
++			if x > 10 {
++				x = 100
++			} else if x > 5 {
++				x = "bad"
++			} else {
++				x = 5
++			}
++			x
++		`, RunOutput: int64(5)},
++		{Script: `
++			var x: int64 = 6
++			if x > 10 {
++				x = 100
++			} else if x > 5 {
++				x = "bad"
++			} else {
++				x = 5
++			}
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var ch: chan int64 = make(chan int64, 1)
++			ch <- 10
++			v = <-ch
++			v
++		`, RunOutput: int64(10)},
++		{Script: `
++			var x: interface = 10
++			x = true
++			x
++		`, RunOutput: true},
++		{Script: `
++			var x: interface = 10
++			x = map[string]int64{"v": 1}
++			x["v"]
++		`, RunOutput: int64(1)},
++		{Script: `
++			var x: int64 = 10
++			x = 11
++			x = 12
++			x = 13
++			x
++		`, RunOutput: int64(13)},
++		{Script: `
++			var x: int64 = 10
++			x = 11
++			x = "bad"
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var x: int64
++			x = 1
++			x = 2
++			x
++		`, RunOutput: int64(2)},
++		{Script: `
++			var x: int64
++			x = 1
++			x = "bad"
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			var left, right: int64 = [1,2]
++			left + right
++		`, RunOutput: int64(3)},
++		{Script: `
++			var left, right: int64 = [1,"bad"]
++		`, RunErrorFunc: typeErrorContains("right", "string", "int64")},
++		{Script: `
++			var x: int64 = 1
++			func outer() {
++				func local() {
++					var x = "inner"
++					x = "again"
++				}
++				local()
++				x = 2
++			}
++			outer()
++			x
++		`, RunOutput: int64(2)},
++		{Script: `
++			var x: int64 = 1
++			func outer() {
++				func local() {
++					var x = "inner"
++					x = "again"
++				}
++				local()
++				x = "bad"
++			}
++			outer()
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `var x: MissingType = 1`, RunErrorFunc: errorContainsOneOf("unknown type", "undefined type")},
++		{Script: `
++			var x: interface = nil
++			switch 1 {
++			case 1:
++				x = map[string]int64{"ok": 1}
++			default:
++				x = true
++			}
++			x["ok"]
++		`, RunOutput: int64(1)},
++		{Script: `
++			var x: int64 = 10
++			switch 2 {
++			case 1:
++				x = "bad"
++			default:
++				x = 20
++			}
++			x
++		`, RunOutput: int64(20)},
++		{Script: `
++			var x: int64 = 10
++			switch 1 {
++			case 1:
++				x = "bad"
++			default:
++				x = 20
++			}
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			arr = [1, 2, 3]
++			var x: int64 = 0
++			x = arr[1]
++			x
++		`, RunOutput: int64(2)},
++		{Script: `
++			arr = [1, "bad", 3]
++			var x: int64 = 0
++			x = arr[1]
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++		{Script: `
++			arr = [1, 2]
++			var left, right: int64 = arr
++			left + right
++		`, RunOutput: int64(3)},
++		{Script: `
++			arr = [1, "bad"]
++			var left, right: int64 = arr
++		`, RunErrorFunc: typeErrorContains("right", "string", "int64")},
++		{Script: `
++			arr = [1, 2]
++			var x: int64 = 1
++			if true {
++				x = arr[0]
++			}
++			x
++		`, RunOutput: int64(1)},
++		{Script: `
++			arr = [1, "bad"]
++			var x: int64 = 1
++			if true {
++				x = arr[1]
++			}
++		`, RunErrorFunc: typeErrorContains("x", "string", "int64")},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++func TestTypedBindingsCompositeRepresentativeCases(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var x: []int64; x == nil`, RunOutput: true},
++		{Script: `var x: map[string]int64; x == nil`, RunOutput: true},
++		{Script: `var x: *int64 = nil; x == nil`, RunOutput: true},
++		{Script: `var x: chan int64 = nil; x == nil`, RunOutput: true},
++		{Script: `var x: map[string]map[string]int64 = map[string]map[string]int64{"a": map[string]int64{"b": 1}}; x["a"]["b"]`, RunOutput: int64(1)},
++		{Script: `var x: *[]int64 = nil; x == nil`, RunOutput: true},
++		{Script: `var x: map[string]int64 = map[string]int64{}; x["k"] = 5; x["k"]`, RunOutput: int64(5)},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++func TestTypedBindingsDeepSemantics(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `
++			var x: int64 = 10
++			func outer() {
++				var x = "inner"
++				func inner() {
++					x = "changed"
++				}
++				inner()
++			}
++			outer()
++			x
++		`, RunOutput: int64(10)},
++		{Script: `
++			var x: int64 = 10
++			func outer() {
++				var x = "seed"
++				for i in [1,2] {
++					x = x + "!"
++				}
++			}
++			outer()
++			x
++		`, RunOutput: int64(10)},
++		{Script: `var a, b: []int64; a == nil && b == nil`, RunOutput: true},
++		{Script: `var a, b: map[string]int64; a == nil && b == nil`, RunOutput: true},
++		{Script: `var p, q: *int64; p == nil && q == nil`, RunOutput: true},
++		{Script: `var _, x: int64 = "skip", 7; x`, RunOutput: int64(7)},
++		{Script: `
++			var x: int64 = 1
++			if x > 5 {
++				x = "bad"
++			}
++			x
++		`, RunOutput: int64(1)},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}
++
++func TestTypedBindingsErrorContracts(t *testing.T) {
++	t.Parallel()
++
++	e := env.NewEnv()
++	_, err := ExecuteContext(context.Background(), e, typedRunOptions(), `var myVar: int64 = "test"`)
++	if err == nil {
++		t.Fatal("expected type mismatch error")
++	}
++	errorContainsAny(t, err, "type error")
++	errorContainsAny(t, err, "myVar")
++	errorContainsAny(t, err, "string")
++	errorContainsAny(t, err, "int64")
++
++	_, err = ExecuteContext(context.Background(), e, typedRunOptions(), `var x: UndefinedType = 10`)
++	errorContainsAny(t, err, "unknown type", "undefined type")
++}
++
++func TestTypedBindingsDisabledOption(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var x: int64 = 10; x = "hello"; x`, RunOutput: "hello"},
++	}
++	runTests(t, tests, nil, &Options{Debug: true})
++}
++
++func TestTypedBindingsErrorReturnValue(t *testing.T) {
++	t.Parallel()
++
++	e := env.NewEnv()
++	value, err := ExecuteContext(context.Background(), e, typedRunOptions(), `var x: int64 = 10; x = "bad"`)
++	if err == nil {
++		t.Fatal("expected type mismatch error")
++	}
++	errorContainsAny(t, err, "type error", "x", "string", "int64")
++	if value != nil {
++		t.Fatalf("expected nil return value on type mismatch, got %#v", value)
++	}
++}
++
++
++func TestTypedBindingsRedeclareUntypedDropsConstraint(t *testing.T) {
++	t.Parallel()
++
++	tests := []Test{
++		{Script: `var x: int64 = 1; var x = "a"; x = true; x`, RunOutput: true},
++		{Script: `var x: int64 = 1; var x = "a"; x = 5; x`, RunOutput: int64(5)},
++	}
++
++	runTests(t, tests, nil, typedRunOptions())
++}

@@ -1,0 +1,5 @@
+[
+  "test.sh",
+  "test/jest/atomic.js",
+  "test/jest/atomic-production.js"
+]

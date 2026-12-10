@@ -1,0 +1,1354 @@
+diff --git a/encryption/encryption_test.go b/encryption/encryption_test.go
+new file mode 100644
+index 0000000..87db729
+--- /dev/null
++++ b/encryption/encryption_test.go
+@@ -0,0 +1,845 @@
++//go:build encryption
++
++package encryption
++
++import (
++	"bytes"
++	"compress/gzip"
++	"crypto/hmac"
++	"crypto/rand"
++	"crypto/sha256"
++	"encoding/base64"
++	"encoding/binary"
++	"io"
++	"os"
++	"strings"
++	"testing"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++func generateTestKey(t *testing.T) []byte {
++	t.Helper()
++	key := make([]byte, 32)
++	_, err := rand.Read(key)
++	require.NoError(t, err)
++	return key
++}
++
++func TestNewEncryptorAccepts32Bytes(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++	assert.NotNil(t, enc)
++}
++
++func TestNewEncryptorRejectsNon32Bytes(t *testing.T) {
++	for _, size := range []int{0, 16, 24, 31, 33, 64} {
++		key := make([]byte, size)
++		_, err := testNewEncryptor(t, key)
++		require.Error(t, err)
++		assert.ErrorIs(t, err, testErrInvalidKey)
++	}
++}
++
++func TestStreamRoundTripSmallPayload(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	testData := []byte("hello encryption world, this is a test of the round trip")
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	n, err := w.Write(testData)
++	require.NoError(t, err)
++	assert.Equal(t, len(testData), n)
++	require.NoError(t, w.Close())
++
++	reader, err := testDecryptReader(t, &buf, key)
++	require.NoError(t, err)
++
++	decrypted, err := io.ReadAll(reader)
++	require.NoError(t, err)
++	assert.Equal(t, testData, decrypted)
++}
++
++func TestStreamRoundTripEmptyPayload(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	require.NoError(t, w.Close())
++
++	reader, err := testDecryptReader(t, &buf, key)
++	require.NoError(t, err)
++
++	decrypted, err := io.ReadAll(reader)
++	require.NoError(t, err)
++	assert.Empty(t, decrypted)
++}
++
++func TestStreamRoundTrip256KB(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	testData := make([]byte, 256*1024)
++	_, err = rand.Read(testData)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write(testData)
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	reader, err := testDecryptReader(t, &buf, key)
++	require.NoError(t, err)
++
++	decrypted, err := io.ReadAll(reader)
++	require.NoError(t, err)
++	assert.Equal(t, testData, decrypted)
++}
++
++func TestStreamExactChunkBoundary(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	testData := make([]byte, 64*1024)
++	_, err = rand.Read(testData)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write(testData)
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	reader, err := testDecryptReader(t, &buf, key)
++	require.NoError(t, err)
++
++	decrypted, err := io.ReadAll(reader)
++	require.NoError(t, err)
++	assert.Equal(t, testData, decrypted)
++}
++
++func TestStreamMultipleChunks(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	testData := make([]byte, 64*1024*3+42)
++	_, err = rand.Read(testData)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write(testData)
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	reader, err := testDecryptReader(t, &buf, key)
++	require.NoError(t, err)
++
++	decrypted, err := io.ReadAll(reader)
++	require.NoError(t, err)
++	assert.Equal(t, testData, decrypted)
++}
++
++func TestStreamNonDeterministicOutput(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	testData := []byte("same plaintext each time")
++
++	var buf1 bytes.Buffer
++	w1 := enc.EncryptWriter(&buf1)
++	_, err = w1.Write(testData)
++	require.NoError(t, err)
++	require.NoError(t, w1.Close())
++
++	var buf2 bytes.Buffer
++	w2 := enc.EncryptWriter(&buf2)
++	_, err = w2.Write(testData)
++	require.NoError(t, err)
++	require.NoError(t, w2.Close())
++
++	assert.NotEqual(t, buf1.Bytes(), buf2.Bytes())
++}
++
++func TestStreamDecryptWrongKeyFails(t *testing.T) {
++	key1 := generateTestKey(t)
++	key2 := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key1)
++	require.NoError(t, err)
++
++	testData := []byte("secret data")
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write(testData)
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	reader, err := testDecryptReader(t, &buf, key2)
++	require.NoError(t, err)
++	_, err = io.ReadAll(reader)
++	require.Error(t, err)
++}
++
++func TestStreamOutputStartsWithMagicHeader(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write([]byte("test"))
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	data := buf.Bytes()
++	require.True(t, len(data) >= 3)
++	assert.Equal(t, byte(0x4F), data[0])
++	assert.Equal(t, byte(0x44), data[1])
++	assert.Equal(t, byte(0x01), data[2])
++}
++
++func TestStreamDecryptRejectsBadMagic(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write([]byte("test"))
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	data := buf.Bytes()
++	data[0] = 0xFF
++	data[1] = 0xFE
++
++	reader, err := testDecryptReader(t, bytes.NewReader(data), key)
++	require.NoError(t, err)
++	_, err = io.ReadAll(reader)
++	require.Error(t, err)
++	assert.Contains(t, err.Error(), "invalid header")
++}
++
++func TestStreamDecryptRejectsWrongVersion(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write([]byte("test"))
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	data := buf.Bytes()
++	data[2] = 0x02
++
++	reader, err := testDecryptReader(t, bytes.NewReader(data), key)
++	require.NoError(t, err)
++	_, err = io.ReadAll(reader)
++	require.Error(t, err)
++	assert.Contains(t, err.Error(), "unsupported version")
++}
++
++func TestStreamHMACTamperedChunkFails(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	testData := make([]byte, 1024)
++	_, err = rand.Read(testData)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write(testData)
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	data := buf.Bytes()
++	chunkDataStart := 3 + 4
++	require.True(t, chunkDataStart+10 < len(data), "encrypted output too short to tamper")
++	data[chunkDataStart+5] ^= 0xFF
++
++	reader, err := testDecryptReader(t, bytes.NewReader(data), key)
++	require.NoError(t, err)
++	_, err = io.ReadAll(reader)
++	require.Error(t, err)
++}
++
++func TestStreamHMACTamperedTrailerFails(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	testData := []byte("some data for integrity test")
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write(testData)
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	data := buf.Bytes()
++	require.True(t, len(data) >= 32)
++	data[len(data)-1] ^= 0xFF
++
++	reader, err := testDecryptReader(t, bytes.NewReader(data), key)
++	require.NoError(t, err)
++	_, err = io.ReadAll(reader)
++	require.Error(t, err)
++	assert.Contains(t, err.Error(), "integrity")
++}
++
++func TestStreamOutputHas32ByteTrailer(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write([]byte("test hmac"))
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	data := buf.Bytes()
++	require.True(t, len(data) > 3+4+32)
++
++	sentinelAndTrailer := data[len(data)-4-32:]
++	sentinel := binary.BigEndian.Uint32(sentinelAndTrailer[:4])
++	assert.Equal(t, uint32(0), sentinel)
++
++	macData := sentinelAndTrailer[4:]
++	assert.Equal(t, 32, len(macData))
++}
++
++func TestStreamHMACCoversAllChunkBytes(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write([]byte("test hmac coverage"))
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	data := buf.Bytes()
++
++	chunkData := data[3 : len(data)-4-32]
++
++	mac := hmac.New(sha256.New, key)
++	mac.Write(chunkData)
++	expectedMAC := mac.Sum(nil)
++
++	actualMAC := data[len(data)-32:]
++	assert.Equal(t, expectedMAC, actualMAC)
++}
++
++func TestStreamBinaryFormatLayout(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	testData := []byte("format layout check")
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write(testData)
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	data := buf.Bytes()
++
++	assert.Equal(t, byte(0x4F), data[0])
++	assert.Equal(t, byte(0x44), data[1])
++	assert.Equal(t, byte(0x01), data[2])
++
++	chunkLen := binary.BigEndian.Uint32(data[3:7])
++	assert.True(t, chunkLen > 0)
++	expectedEnd := 7 + int(chunkLen)
++	require.True(t, expectedEnd+4+32 <= len(data))
++
++	sentinel := binary.BigEndian.Uint32(data[expectedEnd : expectedEnd+4])
++	assert.Equal(t, uint32(0), sentinel)
++}
++
++func TestStreamNoncesAreUniqueAcrossChunks(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	testData := make([]byte, 64*1024*2+100)
++	_, err = rand.Read(testData)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write(testData)
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	data := buf.Bytes()
++	offset := 3
++
++	nonces := make(map[string]bool)
++	for {
++		if offset+4 > len(data) {
++			break
++		}
++		chunkLen := binary.BigEndian.Uint32(data[offset : offset+4])
++		offset += 4
++
++		if chunkLen == 0 {
++			break
++		}
++
++		if offset+12 > len(data) {
++			break
++		}
++		nonce := string(data[offset : offset+12])
++		assert.False(t, nonces[nonce], "duplicate nonce detected")
++		nonces[nonce] = true
++
++		offset += int(chunkLen)
++	}
++
++	assert.True(t, len(nonces) >= 3)
++}
++
++func TestStreamChunksAtMost64KB(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	testData := make([]byte, 200*1024)
++	_, err = rand.Read(testData)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write(testData)
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	data := buf.Bytes()
++	offset := 3
++	maxPlainChunk := 64 * 1024
++	maxEncChunk := maxPlainChunk + 12 + 16
++
++	for {
++		if offset+4 > len(data) {
++			break
++		}
++		chunkLen := binary.BigEndian.Uint32(data[offset : offset+4])
++		offset += 4
++		if chunkLen == 0 {
++			break
++		}
++		assert.True(t, int(chunkLen) <= maxEncChunk,
++			"chunk payload %d exceeds max %d", chunkLen, maxEncChunk)
++		offset += int(chunkLen)
++	}
++}
++
++func TestStreamCloseCalledMultipleTimes(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write([]byte("data"))
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++	require.NoError(t, w.Close())
++	require.NoError(t, w.Close())
++
++	dataAfterFirst := buf.Len()
++	require.NoError(t, w.Close())
++	assert.Equal(t, dataAfterFirst, buf.Len())
++}
++
++func TestStreamDecryptTruncatedInputFails(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++	_, err = w.Write([]byte("some data that will be truncated"))
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++
++	data := buf.Bytes()
++	truncated := data[:len(data)/2]
++
++	reader, err := testDecryptReader(t, bytes.NewReader(truncated), key)
++	require.NoError(t, err)
++	_, err = io.ReadAll(reader)
++	require.Error(t, err)
++}
++
++func TestCfgDisabledAlwaysValid(t *testing.T) {
++	cfg := testEncryptionConfig{Enabled: false}
++	assert.NoError(t, testValidateEncryption(t, cfg))
++}
++
++func TestCfgEnabledWithoutSourceFails(t *testing.T) {
++	cfg := testEncryptionConfig{Enabled: true}
++	err := testValidateEncryption(t, cfg)
++	require.Error(t, err)
++}
++
++func TestCfgUnknownSourceFails(t *testing.T) {
++	cfg := testEncryptionConfig{Enabled: true, KeySource: "magic"}
++	err := testValidateEncryption(t, cfg)
++	require.Error(t, err)
++}
++
++func TestCfgEnvSourceMissingVarFails(t *testing.T) {
++	cfg := testEncryptionConfig{Enabled: true, KeySource: "env"}
++	err := testValidateEncryption(t, cfg)
++	require.Error(t, err)
++}
++
++func TestConfigValidateEnvMutualExclusion(t *testing.T) {
++	tests := []struct {
++		name string
++		cfg  testEncryptionConfig
++	}{
++		{"env+keyfile", testEncryptionConfig{Enabled: true, KeySource: "env", KeyEnvVar: "KEY", KeyFile: "/tmp/k"}},
++		{"env+key", testEncryptionConfig{Enabled: true, KeySource: "env", KeyEnvVar: "KEY", Key: "abc"}},
++		{"env+passphrase", testEncryptionConfig{Enabled: true, KeySource: "env", KeyEnvVar: "KEY", Passphrase: "pass"}},
++		{"env+salt", testEncryptionConfig{Enabled: true, KeySource: "env", KeyEnvVar: "KEY", Salt: "salt"}},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			err := testValidateEncryption(t, tt.cfg)
++			require.Error(t, err)
++			assert.Contains(t, err.Error(), "mutually exclusive")
++		})
++	}
++}
++
++func TestConfigValidateFileMutualExclusion(t *testing.T) {
++	tests := []struct {
++		name string
++		cfg  testEncryptionConfig
++	}{
++		{"file+envvar", testEncryptionConfig{Enabled: true, KeySource: "file", KeyFile: "/tmp/k", KeyEnvVar: "X"}},
++		{"file+key", testEncryptionConfig{Enabled: true, KeySource: "file", KeyFile: "/tmp/k", Key: "abc"}},
++		{"file+passphrase", testEncryptionConfig{Enabled: true, KeySource: "file", KeyFile: "/tmp/k", Passphrase: "p"}},
++		{"file+salt", testEncryptionConfig{Enabled: true, KeySource: "file", KeyFile: "/tmp/k", Salt: "s"}},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			err := testValidateEncryption(t, tt.cfg)
++			require.Error(t, err)
++			assert.Contains(t, err.Error(), "mutually exclusive")
++		})
++	}
++}
++
++func TestConfigValidateLiteralMutualExclusion(t *testing.T) {
++	tests := []struct {
++		name string
++		cfg  testEncryptionConfig
++	}{
++		{"literal+envvar", testEncryptionConfig{Enabled: true, KeySource: "literal", Key: base64.StdEncoding.EncodeToString(make([]byte, 32)), KeyEnvVar: "X"}},
++		{"literal+keyfile", testEncryptionConfig{Enabled: true, KeySource: "literal", Key: base64.StdEncoding.EncodeToString(make([]byte, 32)), KeyFile: "/tmp"}},
++		{"literal+passphrase", testEncryptionConfig{Enabled: true, KeySource: "literal", Key: base64.StdEncoding.EncodeToString(make([]byte, 32)), Passphrase: "p"}},
++		{"literal+salt", testEncryptionConfig{Enabled: true, KeySource: "literal", Key: base64.StdEncoding.EncodeToString(make([]byte, 32)), Salt: "s"}},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			err := testValidateEncryption(t, tt.cfg)
++			require.Error(t, err)
++			assert.Contains(t, err.Error(), "mutually exclusive")
++		})
++	}
++}
++
++func TestConfigValidateDeriveMutualExclusion(t *testing.T) {
++	validSalt := base64.StdEncoding.EncodeToString(make([]byte, 16))
++	tests := []struct {
++		name string
++		cfg  testEncryptionConfig
++	}{
++		{"derive+envvar", testEncryptionConfig{Enabled: true, KeySource: "derive", Passphrase: "p", Salt: validSalt, KeyEnvVar: "X"}},
++		{"derive+keyfile", testEncryptionConfig{Enabled: true, KeySource: "derive", Passphrase: "p", Salt: validSalt, KeyFile: "/f"}},
++		{"derive+key", testEncryptionConfig{Enabled: true, KeySource: "derive", Passphrase: "p", Salt: validSalt, Key: "k"}},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			err := testValidateEncryption(t, tt.cfg)
++			require.Error(t, err)
++			assert.Contains(t, err.Error(), "mutually exclusive")
++		})
++	}
++}
++
++func TestConfigValidateDeriveMissingFields(t *testing.T) {
++	cfg := testEncryptionConfig{Enabled: true, KeySource: "derive", Salt: "abc"}
++	err := testValidateEncryption(t, cfg)
++	require.Error(t, err)
++
++	cfg2 := testEncryptionConfig{Enabled: true, KeySource: "derive", Passphrase: "p"}
++	err2 := testValidateEncryption(t, cfg2)
++	require.Error(t, err2)
++}
++
++func TestConfigValidateFileMissingPath(t *testing.T) {
++	cfg := testEncryptionConfig{Enabled: true, KeySource: "file"}
++	err := testValidateEncryption(t, cfg)
++	require.Error(t, err)
++}
++
++func TestConfigValidateLiteralMissing(t *testing.T) {
++	cfg := testEncryptionConfig{Enabled: true, KeySource: "literal"}
++	err := testValidateEncryption(t, cfg)
++	require.Error(t, err)
++}
++
++func TestConfigValidateValidEnv(t *testing.T) {
++	cfg := testEncryptionConfig{Enabled: true, KeySource: "env", KeyEnvVar: "MY_KEY"}
++	assert.NoError(t, testValidateEncryption(t, cfg))
++}
++
++func TestConfigValidateValidFile(t *testing.T) {
++	cfg := testEncryptionConfig{Enabled: true, KeySource: "file", KeyFile: "/tmp/key.b64"}
++	assert.NoError(t, testValidateEncryption(t, cfg))
++}
++
++func TestConfigValidateValidLiteral(t *testing.T) {
++	cfg := testEncryptionConfig{Enabled: true, KeySource: "literal", Key: base64.StdEncoding.EncodeToString(make([]byte, 32))}
++	assert.NoError(t, testValidateEncryption(t, cfg))
++}
++
++func TestConfigValidateValidDerive(t *testing.T) {
++	salt := base64.StdEncoding.EncodeToString(make([]byte, 16))
++	cfg := testEncryptionConfig{Enabled: true, KeySource: "derive", Passphrase: "pass", Salt: salt}
++	assert.NoError(t, testValidateEncryption(t, cfg))
++}
++
++func TestLoadKeyFromEnv(t *testing.T) {
++	key := generateTestKey(t)
++	encoded := base64.StdEncoding.EncodeToString(key)
++	os.Setenv("TEST_ENC_KEY", encoded)
++	defer os.Unsetenv("TEST_ENC_KEY")
++
++	cfg := testEncryptionConfig{KeySource: "env", KeyEnvVar: "TEST_ENC_KEY"}
++	loaded, err := testLoadKey(t, cfg)
++	require.NoError(t, err)
++	assert.Equal(t, key, loaded)
++}
++
++func TestLoadKeyFromEnvUnset(t *testing.T) {
++	os.Unsetenv("NONEXISTENT_KEY_VAR")
++	cfg := testEncryptionConfig{KeySource: "env", KeyEnvVar: "NONEXISTENT_KEY_VAR"}
++	_, err := testLoadKey(t, cfg)
++	require.Error(t, err)
++}
++
++func TestLoadKeyFromFile(t *testing.T) {
++	key := generateTestKey(t)
++	encoded := base64.StdEncoding.EncodeToString(key)
++
++	f, err := os.CreateTemp("", "test-enc-key-*")
++	require.NoError(t, err)
++	defer os.Remove(f.Name())
++	_, err = f.WriteString(encoded + "\n")
++	require.NoError(t, err)
++	require.NoError(t, f.Close())
++
++	cfg := testEncryptionConfig{KeySource: "file", KeyFile: f.Name()}
++	loaded, err := testLoadKey(t, cfg)
++	require.NoError(t, err)
++	assert.Equal(t, key, loaded)
++}
++
++func TestLoadKeyFromLiteral(t *testing.T) {
++	key := generateTestKey(t)
++	encoded := base64.StdEncoding.EncodeToString(key)
++
++	cfg := testEncryptionConfig{KeySource: "literal", Key: encoded}
++	loaded, err := testLoadKey(t, cfg)
++	require.NoError(t, err)
++	assert.Equal(t, key, loaded)
++}
++
++func TestLoadKeyBadBase64Encoding(t *testing.T) {
++	cfg := testEncryptionConfig{KeySource: "literal", Key: "not-valid-base64!!!"}
++	_, err := testLoadKey(t, cfg)
++	require.Error(t, err)
++}
++
++func TestLoadKeyNon32ByteKeyFails(t *testing.T) {
++	shortKey := make([]byte, 16)
++	encoded := base64.StdEncoding.EncodeToString(shortKey)
++
++	cfg := testEncryptionConfig{KeySource: "literal", Key: encoded}
++	_, err := testLoadKey(t, cfg)
++	require.Error(t, err)
++}
++
++func TestDeriveKey(t *testing.T) {
++	salt := make([]byte, 16)
++	_, err := rand.Read(salt)
++	require.NoError(t, err)
++
++	cfg := testEncryptionConfig{
++		KeySource:  "derive",
++		Passphrase: "my-strong-passphrase",
++		Salt:       base64.StdEncoding.EncodeToString(salt),
++	}
++
++	key, err := testLoadKey(t, cfg)
++	require.NoError(t, err)
++	assert.Equal(t, 32, len(key))
++}
++
++func TestDeriveKeyDeterministic(t *testing.T) {
++	salt := make([]byte, 16)
++	_, err := rand.Read(salt)
++	require.NoError(t, err)
++	encodedSalt := base64.StdEncoding.EncodeToString(salt)
++
++	cfg := testEncryptionConfig{KeySource: "derive", Passphrase: "same-phrase", Salt: encodedSalt}
++	key1, err := testLoadKey(t, cfg)
++	require.NoError(t, err)
++
++	key2, err := testLoadKey(t, cfg)
++	require.NoError(t, err)
++	assert.Equal(t, key1, key2)
++}
++
++func TestDeriveKeyDifferentPassphrases(t *testing.T) {
++	salt := make([]byte, 16)
++	_, err := rand.Read(salt)
++	require.NoError(t, err)
++	encodedSalt := base64.StdEncoding.EncodeToString(salt)
++
++	cfg1 := testEncryptionConfig{KeySource: "derive", Passphrase: "passphrase-one", Salt: encodedSalt}
++	key1, err := testLoadKey(t, cfg1)
++	require.NoError(t, err)
++
++	cfg2 := testEncryptionConfig{KeySource: "derive", Passphrase: "passphrase-two", Salt: encodedSalt}
++	key2, err := testLoadKey(t, cfg2)
++	require.NoError(t, err)
++
++	assert.NotEqual(t, key1, key2)
++}
++
++func TestDeriveKeyShortSalt(t *testing.T) {
++	shortSalt := make([]byte, 8)
++	cfg := testEncryptionConfig{
++		KeySource:  "derive",
++		Passphrase: "pass",
++		Salt:       base64.StdEncoding.EncodeToString(shortSalt),
++	}
++	_, err := testLoadKey(t, cfg)
++	require.Error(t, err)
++}
++
++func TestDeriveKeyEmptyPassphrase(t *testing.T) {
++	salt := make([]byte, 16)
++	cfg := testEncryptionConfig{
++		KeySource:  "derive",
++		Passphrase: "",
++		Salt:       base64.StdEncoding.EncodeToString(salt),
++	}
++	_, err := testLoadKey(t, cfg)
++	require.Error(t, err)
++}
++
++func TestEncryptDecryptIncrementalWrites(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	var buf bytes.Buffer
++	w := enc.EncryptWriter(&buf)
++
++	parts := []string{"hello ", "world ", "this ", "is ", "incremental"}
++	for _, p := range parts {
++		_, err := w.Write([]byte(p))
++		require.NoError(t, err)
++	}
++	require.NoError(t, w.Close())
++
++	reader, err := testDecryptReader(t, &buf, key)
++	require.NoError(t, err)
++	decrypted, err := io.ReadAll(reader)
++	require.NoError(t, err)
++	assert.Equal(t, "hello world this is incremental", string(decrypted))
++}
++
++func TestLoadKeyUnknownSourceFails(t *testing.T) {
++	cfg := testEncryptionConfig{KeySource: "vault"}
++	_, err := testLoadKey(t, cfg)
++	require.Error(t, err)
++}
++
++func TestConfigValidateCaseInsensitiveSource(t *testing.T) {
++	cfg1 := testEncryptionConfig{Enabled: true, KeySource: "ENV", KeyEnvVar: "KEY"}
++	assert.NoError(t, testValidateEncryption(t, cfg1))
++
++	cfg2 := testEncryptionConfig{Enabled: true, KeySource: "File", KeyFile: "/tmp/k"}
++	assert.NoError(t, testValidateEncryption(t, cfg2))
++
++	cfg3 := testEncryptionConfig{Enabled: true, KeySource: "LITERAL", Key: base64.StdEncoding.EncodeToString(make([]byte, 32))}
++	assert.NoError(t, testValidateEncryption(t, cfg3))
++
++	salt := base64.StdEncoding.EncodeToString(make([]byte, 16))
++	cfg4 := testEncryptionConfig{Enabled: true, KeySource: "DERIVE", Passphrase: "p", Salt: salt}
++	assert.NoError(t, testValidateEncryption(t, cfg4))
++}
++
++func TestDecryptReaderLazyInit(t *testing.T) {
++	key := generateTestKey(t)
++	reader, err := testDecryptReader(t, bytes.NewReader([]byte{}), key)
++	require.NoError(t, err)
++	assert.NotNil(t, reader)
++}
++
++func TestGzipEncryptPipelineRoundTrip(t *testing.T) {
++	key := generateTestKey(t)
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	original := strings.Repeat("INSERT INTO users VALUES (1, 'test');\n", 200)
++
++	var buf bytes.Buffer
++	ew := enc.EncryptWriter(&buf)
++	gw := gzip.NewWriter(ew)
++	_, err = gw.Write([]byte(original))
++	require.NoError(t, err)
++	require.NoError(t, gw.Close())
++	require.NoError(t, ew.Close())
++
++	data := buf.Bytes()
++	require.True(t, len(data) >= 3)
++	assert.Equal(t, byte(0x4F), data[0])
++	assert.Equal(t, byte(0x44), data[1])
++	assert.Equal(t, byte(0x01), data[2])
++
++	dr, err := testDecryptReader(t, bytes.NewReader(data), key)
++	require.NoError(t, err)
++	gr, err := gzip.NewReader(dr)
++	require.NoError(t, err)
++	result, err := io.ReadAll(gr)
++	require.NoError(t, err)
++	require.NoError(t, gr.Close())
++	assert.Equal(t, original, string(result))
++}
+diff --git a/handler/handler_encryption_test.go b/handler/handler_encryption_test.go
+new file mode 100644
+index 0000000..bf72ddd
+--- /dev/null
++++ b/handler/handler_encryption_test.go
+@@ -0,0 +1,153 @@
++//go:build encryption
++
++package handler
++
++import (
++	"bytes"
++	"compress/gzip"
++	"crypto/rand"
++	"io"
++	"os"
++	"strings"
++	"testing"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++
++	"github.com/liweiyi88/onedump/config"
++)
++
++func TestEnsureFileNameWithEncryption(t *testing.T) {
++	tests := []struct {
++		name     string
++		path     string
++		gzip     bool
++		encrypt  bool
++		unique   bool
++		expected string
++	}{
++		{"plain", "dump.sql", false, false, false, "dump.sql"},
++		{"gzip only", "dump.sql", true, false, false, "dump.sql.gz"},
++		{"encrypt only", "dump.sql", false, true, false, "dump.sql.enc"},
++		{"gzip+encrypt", "dump.sql", true, true, false, "dump.sql.gz.enc"},
++		{"idempotent gz", "dump.sql.gz", true, false, false, "dump.sql.gz"},
++		{"idempotent enc", "dump.sql.enc", false, true, false, "dump.sql.enc"},
++		{"idempotent both", "dump.sql.gz.enc", true, true, false, "dump.sql.gz.enc"},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			result := testEncryptedFileName(t, tt.path, tt.gzip, tt.encrypt, tt.unique)
++			assert.Equal(t, tt.expected, result)
++		})
++	}
++}
++
++func TestEnsureFileSuffixWithEncryption(t *testing.T) {
++	assert.Equal(t, "test.sql.gz.enc", testEncryptedFileSuffix(t, "test.sql", true, true))
++	assert.Equal(t, "test.sql.enc", testEncryptedFileSuffix(t, "test.sql", false, true))
++	assert.Equal(t, "test.sql.gz", testEncryptedFileSuffix(t, "test.sql", true, false))
++	assert.Equal(t, "test.sql", testEncryptedFileSuffix(t, "test.sql", false, false))
++	assert.Equal(t, "test.sql.gz.enc", testEncryptedFileSuffix(t, "test.sql.gz.enc", true, true))
++}
++
++func TestPipelineRoundTrip(t *testing.T) {
++	key := make([]byte, 32)
++	_, err := rand.Read(key)
++	require.NoError(t, err)
++
++	enc, err := testNewEncryptor(t, key)
++	require.NoError(t, err)
++
++	readers, writer, closer := testStoragePipe(t, 1, true, enc)
++	require.Len(t, readers, 1)
++
++	testData := []byte("CREATE TABLE test (id INT); INSERT INTO test VALUES (1);")
++	go func() {
++		_, err := writer.Write(testData)
++		if err != nil {
++			panic(err)
++		}
++		closer.Close()
++	}()
++
++	encrypted, err := io.ReadAll(readers[0])
++	require.NoError(t, err)
++
++	require.True(t, len(encrypted) >= 3)
++	assert.Equal(t, byte(0x4F), encrypted[0])
++	assert.Equal(t, byte(0x44), encrypted[1])
++	assert.Equal(t, byte(0x01), encrypted[2])
++
++	dr, err := testDecryptReader(t, bytes.NewReader(encrypted), key)
++	require.NoError(t, err)
++
++	gr, err := gzip.NewReader(dr)
++	require.NoError(t, err)
++	defer gr.Close()
++
++	decrypted, err := io.ReadAll(gr)
++	require.NoError(t, err)
++	assert.Equal(t, testData, decrypted)
++}
++
++func TestPipelineWithoutEncryptor(t *testing.T) {
++	readers, writer, closer := testStoragePipe(t, 1, true, nil)
++	require.Len(t, readers, 1)
++
++	testData := []byte("test pipeline data without encryption")
++	go func() {
++		writer.Write(testData)
++		closer.Close()
++	}()
++
++	compressed, err := io.ReadAll(readers[0])
++	require.NoError(t, err)
++
++	gr, err := gzip.NewReader(bytes.NewReader(compressed))
++	require.NoError(t, err)
++	defer gr.Close()
++
++	decompressed, err := io.ReadAll(gr)
++	require.NoError(t, err)
++	assert.Equal(t, testData, decompressed)
++}
++
++func TestJobEncrypted(t *testing.T) {
++	job := config.NewJob("test", "mysql", "dsn")
++	assert.False(t, testJobEncrypted(t, job))
++
++	assignTestEncryption(t, job, testEncryptionConfig{Enabled: true, KeySource: "env", KeyEnvVar: "K"})
++	assert.True(t, testJobEncrypted(t, job))
++}
++
++func TestJobValidationWithEncryption(t *testing.T) {
++	job := config.NewJob("test", "mysql", "dsn")
++	assignTestEncryption(t, job, testEncryptionConfig{Enabled: true})
++	err := testValidateJob(t, job)
++	require.Error(t, err)
++}
++
++func TestHandlerEncryptionKeyMissing(t *testing.T) {
++	os.Unsetenv("MISSING_ENC_KEY_HANDLER_TEST")
++	job := config.NewJob("test-enc", "mysql", "user:pass@tcp(localhost)/db")
++	assignTestEncryption(t, job, testEncryptionConfig{
++		Enabled:   true,
++		KeySource: "env",
++		KeyEnvVar: "MISSING_ENC_KEY_HANDLER_TEST",
++	})
++	job.Storage.Local = nil
++
++	handler := NewJobHandler(job)
++	result := handler.Do()
++	require.Error(t, result.Error)
++	errMsg := strings.ToLower(result.Error.Error())
++	assert.True(t,
++		strings.Contains(errMsg, "encryption") || strings.Contains(errMsg, "key"),
++		"error should mention encryption or key, got: %s", result.Error.Error(),
++	)
++}
++
++func TestPathGeneratorWithEncryption(t *testing.T) {
++	result := testEncryptedFileName(t, "backup.sql", true, true, false)
++	assert.Equal(t, "backup.sql.gz.enc", result)
++}
+diff --git a/test.sh b/test.sh
+new file mode 100755
+index 0000000..a882922
+--- /dev/null
++++ b/test.sh
+@@ -0,0 +1,21 @@
++#!/bin/bash
++set -e
++cd "$(dirname "$0")"
++
++case "$1" in
++  base)
++    echo "==> Running base test suite (existing tests, excludes build-tagged new tests)"
++    echo "--- config, fileutil, filesync, jobresult ---"
++    go test -v -run 'TestDump|TestValidate|TestJob|TestNewMysql|TestParsing' $(go list ./... | grep -v /encryption)
++    ;;
++  new)
++    echo "==> Running new encryption tests"
++    go test -v -tags=encryption -run '^Test' ./encryption/...
++    echo "==> Running new handler encryption tests"
++    go test -v -tags=encryption -run 'TestEnsureFileNameWithEncryption|TestEnsureFileSuffixWithEncryption|TestPipelineRoundTrip|TestPipelineWithoutEncryptor|TestJobEncrypted|TestJobValidationWithEncryption|TestHandlerEncryptionKeyMissing|TestPathGeneratorWithEncryption' ./handler/...
++    ;;
++  *)
++    echo "Usage: ./test.sh {base|new}"
++    exit 1
++    ;;
++esac
+diff --git a/fileutil/fileutil_test.go b/fileutil/fileutil_test.go
+index fcab76f..658d8fd 100644
+--- a/fileutil/fileutil_test.go
++++ b/fileutil/fileutil_test.go
+@@ -12,19 +12,19 @@ import (
+ )
+ 
+ func TestEnsureFileName(t *testing.T) {
+-	p := EnsureFileName("/Users/jack/Desktop/hello.sql", true, false)
++	p := originalFileName(t, "/Users/jack/Desktop/hello.sql", true, false)
+ 	assert.Equal(t, "/Users/jack/Desktop/hello.sql.gz", p)
+ }
+ 
+ func TestEnsureFileSuffix(t *testing.T) {
+ 	assert := assert.New(t)
+-	f := EnsureFileSuffix("test.sql", true)
++	f := originalFileSuffix(t, "test.sql", true)
+ 	assert.Equal("test.sql.gz", f)
+ 
+-	f = EnsureFileSuffix("test.sql.gz", true)
++	f = originalFileSuffix(t, "test.sql.gz", true)
+ 	assert.Equal("test.sql.gz", f)
+ 
+-	f = EnsureFileSuffix("test.sql", false)
++	f = originalFileSuffix(t, "test.sql", false)
+ 	assert.Equal("test.sql", f)
+ }
+ 
+@@ -161,3 +161,31 @@ func TestIsGzipped(t *testing.T) {
+ 		t.Errorf("Expected false for non-existent file, got true")
+ 	}
+ }
++
++// These existing tests exercise non-encrypted filenames in both versions.
++// The evolved signature adds the encryption flag ahead of the unique flag.
++func originalFileName(t *testing.T, path string, gzip, unique bool) string {
++	t.Helper()
++	switch fn := interface{}(EnsureFileName).(type) {
++	case func(string, bool, bool) string:
++		return fn(path, gzip, unique)
++	case func(string, bool, bool, bool) string:
++		return fn(path, gzip, false, unique)
++	default:
++		t.Fatal("unexpected EnsureFileName signature")
++		return ""
++	}
++}
++
++func originalFileSuffix(t *testing.T, name string, gzip bool) string {
++	t.Helper()
++	switch fn := interface{}(EnsureFileSuffix).(type) {
++	case func(string, bool) string:
++		return fn(name, gzip)
++	case func(string, bool, bool) string:
++		return fn(name, gzip, false)
++	default:
++		t.Fatal("unexpected EnsureFileSuffix signature")
++		return ""
++	}
++}
+diff --git a/handler/jobhandler_test.go b/handler/jobhandler_test.go
+index afc7fce..cb066c9 100644
+--- a/handler/jobhandler_test.go
++++ b/handler/jobhandler_test.go
+@@ -153,10 +153,10 @@ func TestGetStorages(t *testing.T) {
+ }
+ 
+ func TestEnsureFileSuffix(t *testing.T) {
+-	gzip := fileutil.EnsureFileSuffix("test.sql", true)
++	gzip := originalHandlerFileSuffix(t, "test.sql", true)
+ 	assert.Equal(t, "test.sql.gz", gzip)
+ 
+-	sql := fileutil.EnsureFileSuffix("test.sql.gz", true)
++	sql := originalHandlerFileSuffix(t, "test.sql.gz", true)
+ 	assert.Equal(t, "test.sql.gz", sql)
+ }
+ 
+@@ -187,3 +187,16 @@ func TestGetDumper(t *testing.T) {
+ 		t.Errorf("expect ssh dumper, but got type: %T", r)
+ 	}
+ }
++
++func originalHandlerFileSuffix(t *testing.T, name string, gzip bool) string {
++	t.Helper()
++	switch fn := interface{}(fileutil.EnsureFileSuffix).(type) {
++	case func(string, bool) string:
++		return fn(name, gzip)
++	case func(string, bool, bool) string:
++		return fn(name, gzip, false)
++	default:
++		t.Fatal("unexpected EnsureFileSuffix signature")
++		return ""
++	}
++}
+diff --git a/encryption/encryption_native_contract_test.go b/encryption/encryption_native_contract_test.go
+new file mode 100644
+--- /dev/null
++++ b/encryption/encryption_native_contract_test.go
+@@ -0,0 +1,30 @@
++//go:build encryption && !onedump_legacy_contract
++
++package encryption
++
++import (
++    "io"
++    "testing"
++)
++
++type testEncryptor = Encryptor
++type testEncryptionConfig = Config
++
++var testErrInvalidKey = ErrInvalidKey
++
++
++func testNewEncryptor(_ *testing.T, key []byte) (*testEncryptor, error) {
++    return NewEncryptor(key)
++}
++
++func testDecryptReader(_ *testing.T, r io.Reader, key []byte) (io.Reader, error) {
++    return DecryptReader(r, key)
++}
++
++func testLoadKey(_ *testing.T, cfg testEncryptionConfig) ([]byte, error) {
++    return LoadKey(cfg)
++}
++
++func testValidateEncryption(_ *testing.T, cfg testEncryptionConfig) error {
++    return cfg.Validate()
++}
+diff --git a/encryption/encryption_legacy_contract_test.go b/encryption/encryption_legacy_contract_test.go
+new file mode 100644
+--- /dev/null
++++ b/encryption/encryption_legacy_contract_test.go
+@@ -0,0 +1,50 @@
++//go:build encryption && onedump_legacy_contract
++
++package encryption
++
++import (
++    "io"
++    "testing"
++)
++
++type testEncryptor struct{}
++type testEncryptionConfig struct {
++	Enabled    bool   `yaml:"enabled"`
++	KeySource  string `yaml:"keysource"`
++	KeyEnvVar  string `yaml:"keyenvvar"`
++	KeyFile    string `yaml:"keyfile"`
++	Key        string `yaml:"key"`
++	Passphrase string `yaml:"passphrase"`
++	Salt       string `yaml:"salt"`
++}
++
++var testErrInvalidKey error
++
++func (*testEncryptor) EncryptWriter(_ io.Writer) io.WriteCloser {
++    panic("EncryptWriter requires an Encryptor")
++}
++
++
++func testNewEncryptor(t *testing.T, key []byte) (*testEncryptor, error) {
++    t.Helper()
++    t.Fatal("required OneDump API unavailable: NewEncryptor")
++    return nil, nil
++}
++
++func testDecryptReader(t *testing.T, r io.Reader, key []byte) (io.Reader, error) {
++    t.Helper()
++    t.Fatal("required OneDump API unavailable: DecryptReader")
++    return nil, nil
++}
++
++func testLoadKey(t *testing.T, cfg testEncryptionConfig) ([]byte, error) {
++    t.Helper()
++    t.Fatal("required OneDump API unavailable: LoadKey")
++    return nil, nil
++}
++
++func testValidateEncryption(t *testing.T, cfg testEncryptionConfig) error {
++    t.Helper()
++    t.Fatal("required OneDump API unavailable: ValidateEncryption")
++    return nil
++}
+diff --git a/handler/encryption_native_contract_test.go b/handler/encryption_native_contract_test.go
+new file mode 100644
+--- /dev/null
++++ b/handler/encryption_native_contract_test.go
+@@ -0,0 +1,49 @@
++//go:build encryption && !onedump_legacy_contract
++
++package handler
++
++import (
++    "io"
++    "testing"
++    "github.com/liweiyi88/onedump/config"
++    "github.com/liweiyi88/onedump/encryption"
++    "github.com/liweiyi88/onedump/fileutil"
++)
++
++type testEncryptor = encryption.Encryptor
++type testEncryptionConfig = encryption.Config
++
++func assignTestEncryption(_ *testing.T, job *config.Job, cfg testEncryptionConfig) {
++    job.Encryption = cfg
++}
++
++func testStoragePipe(_ *testing.T, count int, gzip bool, encryptor *testEncryptor) ([]io.Reader, io.Writer, io.Closer) {
++    if encryptor == nil {
++        return storageReadWriteCloser(count, gzip, nil)
++    }
++    return storageReadWriteCloser(count, gzip, encryptor)
++}
++
++func testEncryptedFileName(_ *testing.T, path string, gzip, encrypt, unique bool) string {
++    return fileutil.EnsureFileName(path, gzip, encrypt, unique)
++}
++
++func testEncryptedFileSuffix(_ *testing.T, path string, gzip, encrypt bool) string {
++    return fileutil.EnsureFileSuffix(path, gzip, encrypt)
++}
++
++func testNewEncryptor(_ *testing.T, key []byte) (*testEncryptor, error) {
++    return encryption.NewEncryptor(key)
++}
++
++func testDecryptReader(_ *testing.T, r io.Reader, key []byte) (io.Reader, error) {
++    return encryption.DecryptReader(r, key)
++}
++
++func testJobEncrypted(_ *testing.T, job *config.Job) bool {
++    return job.Encrypted()
++}
++
++func testValidateJob(_ *testing.T, job *config.Job) error {
++    return job.Validate()
++}
+diff --git a/handler/encryption_legacy_contract_test.go b/handler/encryption_legacy_contract_test.go
+new file mode 100644
+--- /dev/null
++++ b/handler/encryption_legacy_contract_test.go
+@@ -0,0 +1,74 @@
++//go:build encryption && onedump_legacy_contract
++
++package handler
++
++import (
++    "io"
++    "testing"
++    "github.com/liweiyi88/onedump/config"
++    "github.com/liweiyi88/onedump/fileutil"
++)
++
++type testEncryptor struct{}
++type testEncryptionConfig struct {
++	Enabled    bool   `yaml:"enabled"`
++	KeySource  string `yaml:"keysource"`
++	KeyEnvVar  string `yaml:"keyenvvar"`
++	KeyFile    string `yaml:"keyfile"`
++	Key        string `yaml:"key"`
++	Passphrase string `yaml:"passphrase"`
++	Salt       string `yaml:"salt"`
++}
++
++func assignTestEncryption(t *testing.T, _ *config.Job, _ testEncryptionConfig) {
++    t.Helper()
++    t.Fatal("required OneDump API unavailable: Job.Encryption")
++}
++
++func testStoragePipe(t *testing.T, count int, gzip bool, encryptor *testEncryptor) ([]io.Reader, io.Writer, io.Closer) {
++    t.Helper()
++    if encryptor != nil {
++        t.Fatal("required encrypted OneDump API unavailable: StoragePipe")
++    }
++    return storageReadWriteCloser(count, gzip)
++}
++
++func testEncryptedFileName(t *testing.T, path string, gzip, encrypt, unique bool) string {
++    t.Helper()
++    if encrypt {
++        t.Fatal("required encrypted OneDump API unavailable: EncryptedFileName")
++    }
++    return fileutil.EnsureFileName(path, gzip, unique)
++}
++
++func testEncryptedFileSuffix(t *testing.T, path string, gzip, encrypt bool) string {
++    t.Helper()
++    if encrypt {
++        t.Fatal("required encrypted OneDump API unavailable: EncryptedFileSuffix")
++    }
++    return fileutil.EnsureFileSuffix(path, gzip)
++}
++
++func testNewEncryptor(t *testing.T, key []byte) (*testEncryptor, error) {
++    t.Helper()
++    t.Fatal("required OneDump API unavailable: NewEncryptor")
++    return nil, nil
++}
++
++func testDecryptReader(t *testing.T, r io.Reader, key []byte) (io.Reader, error) {
++    t.Helper()
++    t.Fatal("required OneDump API unavailable: DecryptReader")
++    return nil, nil
++}
++
++func testJobEncrypted(t *testing.T, job *config.Job) bool {
++    t.Helper()
++    t.Fatal("required OneDump API unavailable: JobEncrypted")
++    return false
++}
++
++func testValidateJob(t *testing.T, job *config.Job) error {
++    t.Helper()
++    t.Fatal("required OneDump API unavailable: ValidateJob")
++    return nil
++}

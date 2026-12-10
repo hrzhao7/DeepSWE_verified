@@ -1,0 +1,5 @@
+[
+  "test.sh",
+  "vm/typed_bindings_cases_test.go",
+  "vm/typed_bindings_test.go"
+]

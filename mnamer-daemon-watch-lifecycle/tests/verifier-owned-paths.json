@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/e2e/test_watch_folder_daemon_mode.py"
+]

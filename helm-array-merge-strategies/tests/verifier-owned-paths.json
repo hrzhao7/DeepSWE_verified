@@ -1,0 +1,7 @@
+[
+  "internal/chart/v3/lint/rules/merge_strategy_lint_test.go",
+  "pkg/action/upgrade_strategy_test.go",
+  "pkg/chart/common/util/merge_strategy_test.go",
+  "pkg/chart/v2/lint/rules/merge_strategy_lint_test.go",
+  "test.sh"
+]

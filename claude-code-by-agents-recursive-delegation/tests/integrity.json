@@ -1,0 +1,11 @@
+{
+  "required_phases": [
+    "base_backend",
+    "base_frontend",
+    "new"
+  ],
+  "vitest_file_errors": true,
+  "feature_reports": [
+    "new-ctrf.json"
+  ]
+}

@@ -1,0 +1,4 @@
+[
+  "test.sh",
+  "tests/test_json_stream.py"
+]

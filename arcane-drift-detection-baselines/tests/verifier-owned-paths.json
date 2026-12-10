@@ -1,0 +1,12 @@
+[
+  "backend/internal/bootstrap/compliance_legacy_contract_test.go",
+  "backend/internal/bootstrap/compliance_native_contract_test.go",
+  "backend/internal/bootstrap/compliance_wiring_test.go",
+  "backend/internal/huma/handlers/compliance_legacy_contract_test.go",
+  "backend/internal/huma/handlers/compliance_native_contract_test.go",
+  "backend/internal/huma/handlers/compliance_test.go",
+  "backend/internal/services/compliance_legacy_contract_test.go",
+  "backend/internal/services/compliance_native_contract_test.go",
+  "backend/internal/services/drift_detection_service_test.go",
+  "test.sh"
+]

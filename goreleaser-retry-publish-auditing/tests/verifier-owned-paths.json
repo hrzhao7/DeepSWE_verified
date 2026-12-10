@@ -1,0 +1,13 @@
+[
+  "internal/http/publish_retry_legacy_contract_test.go",
+  "internal/http/publish_retry_native_contract_test.go",
+  "internal/http/retry_publish_attempts_test.go",
+  "internal/pipe/blob/publish_retry_legacy_contract_test.go",
+  "internal/pipe/blob/publish_retry_native_contract_test.go",
+  "internal/pipe/blob/retry_publish_attempts_test.go",
+  "internal/pipe/metadata/publish_attempts_sort_test.go",
+  "pkg/config/publish_retry_legacy_contract_test.go",
+  "pkg/config/publish_retry_native_contract_test.go",
+  "pkg/config/retry_upload_blob_test.go",
+  "test.sh"
+]

@@ -1,0 +1,4 @@
+[
+  "crates/oxvg_optimiser/tests/test_structural_selectors.rs",
+  "test.sh"
+]

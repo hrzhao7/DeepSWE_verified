@@ -1,0 +1,7 @@
+[
+  "library/src/methods/recursive/recursive.test-d.ts",
+  "library/src/methods/recursive/recursive.test.ts",
+  "library/src/methods/recursive/recursiveAsync.test-d.ts",
+  "library/src/methods/recursive/recursiveAsync.test.ts",
+  "test.sh"
+]

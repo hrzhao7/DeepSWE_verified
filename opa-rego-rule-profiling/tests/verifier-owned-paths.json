@@ -1,0 +1,8 @@
+[
+  "test.sh",
+  "v1/rego/profile_build_contract_test.go",
+  "v1/rego/profile_legacy_contract_test.go",
+  "v1/rego/profile_native_contract_test.go",
+  "v1/rego/profile_run_contract_test.go",
+  "v1/rego/profile_test.go"
+]

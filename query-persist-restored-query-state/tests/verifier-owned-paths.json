@@ -1,0 +1,6 @@
+[
+  "packages/preact-query/src/__tests__/fine-grained-persister.restore-state.test.tsx",
+  "packages/query-core/src/__tests__/persisterRestore.test.tsx",
+  "packages/query-persist-client-core/src/__tests__/createPersister.restoreState.test.ts",
+  "test.sh"
+]
