@@ -8,7 +8,7 @@ import shutil
 import subprocess
 
 
-ROOT = Path(__file__).resolve().parent.parent
+TASKS = Path(__file__).resolve().parent.parent / "tasks"
 
 
 def run(task, mode, output, patch, timeout):
@@ -71,11 +71,12 @@ def main():
     parser.add_argument("--patch", type=Path)
     parser.add_argument("--timeout", type=int, default=1800)
     args = parser.parse_args()
-    if not re.fullmatch(r"[a-z0-9-]+", args.task) or not (ROOT / args.task / "task.toml").is_file():
+    task = TASKS / args.task
+    if not re.fullmatch(r"[a-z0-9-]+", args.task) or not (task / "task.toml").is_file():
         parser.error("unknown task")
     if args.mode == "candidate" and (args.patch is None or not args.patch.is_file()):
         parser.error("candidate mode needs --patch")
-    status = run(ROOT / args.task, args.mode, args.output, args.patch, args.timeout)
+    status = run(task, args.mode, args.output, args.patch, args.timeout)
     print(json.dumps(status))
     return status["exit_code"]
 
